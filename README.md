@@ -2,21 +2,18 @@
 
 从零实现的最小可用 Agent：不依赖任何 Agent 框架，核心 Runtime（主循环、输出解析、工具调度、会话、上下文压缩、长期记忆、流式渲染）全部自研。仅用 Python 3.10+ 与 `httpx` 一个运行时依赖，离线可演示、离线可测试。
 
-> 对应题目：《2026 年后端（Agent 方向）开发笔试题》Vibe Coding 部分。
-> 设计文档：[产品规划](docs/01-产品规划.md) ｜ [开发文档](docs/02-开发文档.md) ｜ [测试报告](docs/03-测试报告.md) ｜ [AI Prompt 与问题解决记录](docs/AI_PROMPTS.md)
-
 ---
 
 ## 1. 能力一览
 
-① **自研 Agent 主循环**：接收输入 → 判断直接回答还是调用工具 → 执行工具 → 根据结果继续 loop 或返回答案；单轮最多 `max_steps` 步（默认 8），到上限强制收尾。
-② **5 个内置工具 + 注册机制**：`calculator`（AST 白名单安全求值，不用 `eval`）、`search`（离线语料检索）、`weather`（离线 mock）、`todo`（按 session 隔离）、`read_docs`（读取知识库文档并防路径穿越）；每个工具都有名称、描述、JSON Schema，系统提示中的工具清单自动生成。
-③ **输出协议与容错解析**：默认使用自研 `<thought>` / `<tool_call>` / `<final>` 文本协议；兼容代码块围栏、大小写标签、全角括号、`args` 别名、无标签 JSON 降级；解析失败把错误回灌给模型重写（最多 2 次）。同时支持 OpenAI 原生 `tool_calls`（`LLM_MODE=native` / `auto`）。
-④ **多 Session 隔离**：每个窗口一个独立 session，历史、摘要、待办、trace 各自持久化；`/new`、`/sessions`、`/switch`、`/history`、`/rename` 随时切换续聊。
-⑤ **分层 Context 管理**：系统提示 → 长期记忆 → 会话摘要 → 最近消息原文；超过预算按用户 Turn 边界压缩为摘要（LLM 摘要失败自动降级抽取式摘要），仍超预算则硬截断兜底。
-⑥ **长期记忆**：每轮结束后独立调用抽取用户长期事实，去重持久化；下一轮开头按词项相关度召回 Top-K。召回时机与放置方式见 [第 5 节](#5-memory-召回时机与放置方式必答项)。
-⑦ **SSE 流式输出**：逐行解析 SSE、实时渲染思考过程与最终答案、跨 chunk 聚合 `tool_calls`，记录首 token 延迟；`--no-stream` 可降级。
-⑧ **异常处理与可观测性**：LLM 可重试错误指数退避 3 次、工具错误统一转成 `{ok:false,error,hint}` 回灌、会话损坏跳过告警；每个 session 一份 JSONL trace，`/trace` 可回放。
+① **自研 Agent 主循环**：接收输入 → 判断直接回答还是调用工具 → 执行工具 → 根据结果继续 loop 或返回答案；单轮最多 `max_steps` 步（默认 8），到上限强制收尾。  
+② **5 个内置工具 + 注册机制**：`calculator`（AST 白名单安全求值，不用 `eval`）、`search`（离线语料检索）、`weather`（离线 mock）、`todo`（按 session 隔离）、`read_docs`（读取知识库文档并防路径穿越）；每个工具都有名称、描述、JSON Schema，系统提示中的工具清单自动生成。  
+③ **输出协议与容错解析**：默认使用自研 `<thought>` / `<tool_call>` / `<final>` 文本协议；兼容代码块围栏、大小写标签、全角括号、`args` 别名、无标签 JSON 降级；解析失败把错误回灌给模型重写（最多 2 次）。同时支持 OpenAI 原生 `tool_calls`（`LLM_MODE=native` / `auto`）。  
+④ **多 Session 隔离**：每个窗口一个独立 session，历史、摘要、待办、trace 各自持久化；`/new`、`/sessions`、`/switch`、`/history`、`/rename` 随时切换续聊。  
+⑤ **分层 Context 管理**：系统提示 → 长期记忆 → 会话摘要 → 最近消息原文；超过预算按用户 Turn 边界压缩为摘要（LLM 摘要失败自动降级抽取式摘要），仍超预算则硬截断兜底。  
+⑥ **长期记忆**：每轮结束后独立调用抽取用户长期事实，去重持久化；下一轮开头按词项相关度召回 Top-K。召回时机与放置方式见 [第 5 节](#5-memory-召回时机与放置方式必答项)。  
+⑦ **SSE 流式输出**：逐行解析 SSE、实时渲染思考过程与最终答案、跨 chunk 聚合 `tool_calls`，记录首 token 延迟；`--no-stream` 可降级。  
+⑧ **异常处理与可观测性**：LLM 可重试错误指数退避 3 次、工具错误统一转成 `{ok:false,error,hint}` 回灌、会话损坏跳过告警；每个 session 一份 JSONL trace，`/trace` 可回放。  
 ⑨ **离线 Mock 与测试**：`--llm mock` 无 Key 可完整演示；`pytest` 离线 **123 passed, 3 skipped**（3 条真实模型用例默认跳过）；配置真实 Key 后 `pytest -m live` **3 passed**。
 
 ---
@@ -25,8 +22,8 @@
 
 ### 2.1 环境要求
 
-① Python 3.10+（开发与测试环境为 3.12.13）
-② 运行时依赖仅 `httpx>=0.27`；开发/测试依赖 `pytest>=8`
+① Python 3.10+（开发与测试环境为 3.12.13）  
+② 运行时依赖仅 `httpx>=0.27`；开发/测试依赖 `pytest>=8`  
 ③ 无需任何 Agent 框架（无 langgraph / openhands / openclaw / PI 等）
 
 ### 2.2 安装
@@ -136,37 +133,37 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 
 ### 3.2 模块职责
 
-| 模块 | 职责 |
-|---|---|
-| `miniagent/loop.py` | `AgentLoop.run_turn`：Turn 状态机、解析修复、LLM 重试、步数控制与强制收尾、工具调度、记忆抽取 |
-| `miniagent/parser.py` | 解析 `<thought>` / `<tool_call>` / `<final>` 与原生 `tool_calls`，统一输出 `LLMResponse` |
-| `miniagent/tools/` | `ToolRegistry`、`ToolSpec`、`ToolContext`、`@tool` 扩展点与 5 个内置工具 |
-| `miniagent/context.py` | token 估算、四层上下文组装、按 Turn 边界压缩、抽取式降级、硬截断、手动 `/compact` |
-| `miniagent/memory.py` | `MemoryStore`：记忆模型、去重、词项打分召回、LLM 抽取、原子写 |
-| `miniagent/session.py` | `Session` / `Message` 模型、`SessionStore` 原子写、损坏文件跳过告警 |
-| `miniagent/llm.py` | `OpenAICompatClient`（httpx SSE 流式 + 重试错误分类）、`ScriptedLLM`（测试）、`RuleLLM`（离线演示） |
-| `miniagent/cli.py` | `Console`、`StreamPrinter` 标签状态机、REPL、斜杠命令、`chat`/`run`/`doctor` |
-| `miniagent/schema.py` | 轻量 JSON Schema 校验（type / required / enum / 数值范围 / 长度 / items） |
-| `miniagent/trace.py` | JSONL trace 读写与上下文（turn_id / step） |
-| `miniagent/config.py` | 环境变量与 `.env` 配置、Key 掩码 |
-| `miniagent/errors.py` | 异常层级（`LLMError.retryable`、`ToolError`、`SessionNotFoundError` 等） |
-| `miniagent/textutil.py` | 保守 token 估算、中文二元组分词（search 与 memory 共用） |
+| 模块                      | 职责                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------ |
+| `miniagent/loop.py`     | `AgentLoop.run_turn`：Turn 状态机、解析修复、LLM 重试、步数控制与强制收尾、工具调度、记忆抽取                  |
+| `miniagent/parser.py`   | 解析 `<thought>` / `<tool_call>` / `<final>` 与原生 `tool_calls`，统一输出 `LLMResponse` |
+| `miniagent/tools/`      | `ToolRegistry`、`ToolSpec`、`ToolContext`、`@tool` 扩展点与 5 个内置工具                   |
+| `miniagent/context.py`  | token 估算、四层上下文组装、按 Turn 边界压缩、抽取式降级、硬截断、手动 `/compact`                           |
+| `miniagent/memory.py`   | `MemoryStore`：记忆模型、去重、词项打分召回、LLM 抽取、原子写                                        |
+| `miniagent/session.py`  | `Session` / `Message` 模型、`SessionStore` 原子写、损坏文件跳过告警                           |
+| `miniagent/llm.py`      | `OpenAICompatClient`（httpx SSE 流式 + 重试错误分类）、`ScriptedLLM`（测试）、`RuleLLM`（离线演示）  |
+| `miniagent/cli.py`      | `Console`、`StreamPrinter` 标签状态机、REPL、斜杠命令、`chat`/`run`/`doctor`                |
+| `miniagent/schema.py`   | 轻量 JSON Schema 校验（type / required / enum / 数值范围 / 长度 / items）                  |
+| `miniagent/trace.py`    | JSONL trace 读写与上下文（turn_id / step）                                             |
+| `miniagent/config.py`   | 环境变量与 `.env` 配置、Key 掩码                                                         |
+| `miniagent/errors.py`   | 异常层级（`LLMError.retryable`、`ToolError`、`SessionNotFoundError` 等）                |
+| `miniagent/textutil.py` | 保守 token 估算、中文二元组分词（search 与 memory 共用）                                        |
 
 ### 3.3 主循环（Turn 状态机）
 
 单次用户输入对应一个 Turn，`run_turn` 的执行顺序：
 
-① **准备**：生成 `turn_id`，追加用户消息并落盘；首轮自动用输入前 20 字作为会话标题。
-② **召回长期记忆**：以本轮用户输入为 query 召回 Top-K（仅 Turn 开头一次，整个 Turn 复用）。
-③ **按需压缩上下文**：估算 token 超过预算 80% 时压缩（详见 3.6）。
-④ **进入工具循环**（最多 `max_steps` 步）：
-   ① 组装消息：`system`（角色 + 日期 + 工具清单 + 输出协议 + 约束 + 相关长期记忆 + 会话摘要）+ 未压缩的历史消息。
-   ② 调用 LLM（流式时 token 到达即渲染；可重试错误指数退避 3 次）。
-   ③ 解析输出：原生 `tool_calls` 优先（native/auto）→ 否则解析文本协议。
-   ④ `parse_error`：记录 trace，把错误以 `[format_error]` 回灌给模型重写，最多 2 次，**不占 step 预算**；总 LLM 调用上限 `max_steps + 2`。
-   ⑤ `tool_calls`：把 assistant 原始输出写入历史 → 逐个校验 Schema 并执行 → 工具结果以 `tool` 消息写回历史 → 下一步。一次返回多个工具调用时顺序执行。
-   ⑥ `final`：写入 assistant 消息，触发记忆抽取，记录 `turn_end`，返回 `TurnResult`。
-⑤ **步数耗尽**：追加 `[system_note]` 要求模型不再调工具、直接给 `<final>`；仍无有效 final 则使用兜底文案，标记 `truncated=True`。
+① **准备**：生成 `turn_id`，追加用户消息并落盘；首轮自动用输入前 20 字作为会话标题。  
+② **召回长期记忆**：以本轮用户输入为 query 召回 Top-K（仅 Turn 开头一次，整个 Turn 复用）。  
+③ **按需压缩上下文**：估算 token 超过预算 80% 时压缩（详见 3.6）。  
+④ **进入工具循环**（最多 `max_steps` 步）：  
+① 组装消息：`system`（角色 + 日期 + 工具清单 + 输出协议 + 约束 + 相关长期记忆 + 会话摘要）+ 未压缩的历史消息。  
+② 调用 LLM（流式时 token 到达即渲染；可重试错误指数退避 3 次）。  
+③ 解析输出：原生 `tool_calls` 优先（native/auto）→ 否则解析文本协议。  
+④ `parse_error`：记录 trace，把错误以 `[format_error]` 回灌给模型重写，最多 2 次，**不占 step 预算**；总 LLM 调用上限 `max_steps + 2`。  
+⑤ `tool_calls`：把 assistant 原始输出写入历史 → 逐个校验 Schema 并执行 → 工具结果以 `tool` 消息写回历史 → 下一步。一次返回多个工具调用时顺序执行。  
+⑥ `final`：写入 assistant 消息，触发记忆抽取，记录 `turn_end`，返回 `TurnResult`。  
+⑤ **步数耗尽**：追加 `[system_note]` 要求模型不再调工具、直接给 `<final>`；仍无有效 final 则使用兜底文案，标记 `truncated=True`。  
 ⑥ **LLM 不可用**：返回 `stopped_reason="llm_error"`，**不追加任何 assistant 消息**，避免把失败回合污染进历史；已有会话内容保留。
 
 ### 3.4 输出协议与解析
@@ -185,11 +182,11 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 
 解析器 `parse_llm_output` 的处理优先级：**合法工具调用 > final > parse_error > 无标签降级**。容错点包括：
 
-① 标签大小写不敏感、允许空白与代码块围栏包裹；
-② 工具参数支持全角括号、`args` 别名、裸 JSON 工具调用；
-③ 多个 `<tool_call>` 块一次提取；
-④ 完全没有协议标签时，把整段纯文本当作 `final`（`used_fallback=True`，记 `parse_fallback` trace）；
-⑤ 工具块内 JSON 非法或缺少 `name` 时返回 `parse_error`，进入修复闭环，而不是抛异常崩溃；
+① 标签大小写不敏感、允许空白与代码块围栏包裹；  
+② 工具参数支持全角括号、`args` 别名、裸 JSON 工具调用；  
+③ 多个 `<tool_call>` 块一次提取；  
+④ 完全没有协议标签时，把整段纯文本当作 `final`（`used_fallback=True`，记 `parse_fallback` trace）；  
+⑤ 工具块内 JSON 非法或缺少 `name` 时返回 `parse_error`，进入修复闭环，而不是抛异常崩溃；  
 ⑥ `LLM_MODE=native` 或 `auto` 且响应带原生 `tool_calls` 时，`parse_native` 转成统一的 `ToolCall` 结构，主循环无感知。
 
 > 为什么自研文本协议而不只依赖原生 function calling：题目要求「解析 LLM 输出，提取思考过程、工具调用或最终答案」，文本协议能完整展示解析与容错能力；同时保留 native 模式兼容真实模型的原生工具调用，两种模式共用同一套主循环。
@@ -198,19 +195,19 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 
 `ToolRegistry` 保存每个工具的 `name` / `description` / `parameters`（JSON Schema） / `handler`。系统提示中的工具清单由注册表自动生成；新增工具只需实现一个函数并注册（或使用 `@tool` 装饰器），主循环无需改动。
 
-| 工具 | 参数 | 说明 |
-|---|---|---|
-| `calculator` | `expression`（必填，1–200 字符） | AST 白名单求值：支持 `+ - * / // % **`、括号、`sqrt/abs/round/min/max/pow/floor/ceil`；禁止属性访问、下标、变量、lambda；指数上限防 DoS；不使用 `eval` |
-| `search` | `query`（必填）、`top_k`（1–10） | 读取 `knowledge/search_corpus.json`，按词项重合度打分返回相关条目（离线 mock） |
-| `weather` | `city`（必填） | 10 个城市的离线 mock 天气，自动兼容「广州市」等后缀 |
-| `todo` | `action`（`add/list/done/remove`）、`content`、`todo_id` | 待办状态保存在当前 session 的 `todo_state` 中，**按 session 隔离** |
-| `read_docs` | `doc_name`（可选） | 不传时列出 `knowledge/docs/` 下文档；传参时读取内容（上限 4000 字符），拒绝 `/ \ ..` 等路径穿越 |
+| 工具           | 参数                                                   | 说明                                                                                                                 |
+| ------------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `calculator` | `expression`（必填，1–200 字符）                            | AST 白名单求值：支持 `+ - * / // % **`、括号、`sqrt/abs/round/min/max/pow/floor/ceil`；禁止属性访问、下标、变量、lambda；指数上限防 DoS；不使用 `eval` |
+| `search`     | `query`（必填）、`top_k`（1–10）                            | 读取 `knowledge/search_corpus.json`，按词项重合度打分返回相关条目（离线 mock）                                                          |
+| `weather`    | `city`（必填）                                           | 10 个城市的离线 mock 天气，自动兼容「广州市」等后缀                                                                                     |
+| `todo`       | `action`（`add/list/done/remove`）、`content`、`todo_id` | 待办状态保存在当前 session 的 `todo_state` 中，**按 session 隔离**                                                                |
+| `read_docs`  | `doc_name`（可选）                                       | 不传时列出 `knowledge/docs/` 下文档；传参时读取内容（上限 4000 字符），拒绝 `/ \ ..` 等路径穿越                                                  |
 
 工具执行的统一契约：
 
-① 执行前做 JSON Schema 校验（类型、必填、枚举、范围、长度、数组元素）；
-② 未知工具、参数校验失败、工具主动抛出的 `ToolError`、工具内部未捕获异常，全部转成 `{ok:false, error, hint}` 文本；
-③ 失败结果同样作为 `tool` 消息回灌给模型，由模型自行修正参数或向用户解释，主循环不会因工具失败而中断；
+① 执行前做 JSON Schema 校验（类型、必填、枚举、范围、长度、数组元素）；  
+② 未知工具、参数校验失败、工具主动抛出的 `ToolError`、工具内部未捕获异常，全部转成 `{ok:false, error, hint}` 文本；  
+③ 失败结果同样作为 `tool` 消息回灌给模型，由模型自行修正参数或向用户解释，主循环不会因工具失败而中断；  
 ④ trace 记录 `tool_call` 与 `tool_result` / `tool_error`（含耗时与结果预览）。
 
 ### 3.6 上下文管理与压缩
@@ -226,29 +223,30 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 
 **进 context 的内容取舍**：
 
-① 用户输入与最终回答：作为正常 `user` / `assistant` 消息进入历史；
-② 工具调用与结果：assistant 的原始输出（含 `<tool_call>`）与 `tool` 消息进入历史，供后续轮次引用；
-③ **思考过程（`<thought>`）**：只随 assistant 原始输出保存在历史/trace 中供模型参考，不单独抽成消息，也不作为长期记忆；真正跨轮沉淀的稳定事实走长期记忆抽取；
+① 用户输入与最终回答：作为正常 `user` / `assistant` 消息进入历史；  
+② 工具调用与结果：assistant 的原始输出（含 `<tool_call>`）与 `tool` 消息进入历史，供后续轮次引用；  
+③ **思考过程（`<thought>`）**：只随 assistant 原始输出保存在历史/trace 中供模型参考，不单独抽成消息，也不作为长期记忆；真正跨轮沉淀的稳定事实走长期记忆抽取；  
 ④ 解析修复消息（`[format_error]`）和强制收尾指令（`[system_note]`）只用于当轮纠偏，不是真实用户意图，压缩切分时不会被当成 Turn 边界。
 
 **压缩策略**（`maybe_compress`）：
 
-① 触发条件：`系统提示基础部分 + 摘要 + 活跃历史` 的估算 token 超过 `context_budget * 0.8`（默认预算 6000）；
-② 切分点：只落在真实用户消息（Turn 边界）上，且切分后至少保留最近 4 条消息，保证工具调用与工具结果配对不被切开；
-③ 目标：把切走的旧 Turn 压到使剩余 token `<= budget * 0.5`；
-④ 摘要：旧摘要 + 被切走消息的转录交给 LLM，生成 300 字以内摘要（保留目标、事实、结论、待办、关键数值）；LLM 失败或返回空则降级为**抽取式摘要**（每条取首行前 120 字拼接）；
-⑤ 硬截断兜底：压缩后仍超预算时，先把超过预算一半的单条消息截断，再从最旧 Turn 丢弃，并推进 `summarized_until`；
+① 触发条件：`系统提示基础部分 + 摘要 + 活跃历史` 的估算 token 超过 `context_budget * 0.8`（默认预算 6000）；  
+② 切分点：只落在真实用户消息（Turn 边界）上，且切分后至少保留最近 4 条消息，保证工具调用与工具结果配对不被切开；  
+③ 目标：把切走的旧 Turn 压到使剩余 token `<= budget * 0.5`；  
+④ 摘要：旧摘要 + 被切走消息的转录交给 LLM，生成 300 字以内摘要（保留目标、事实、结论、待办、关键数值）；LLM 失败或返回空则降级为**抽取式摘要**（每条取首行前 120 字拼接）；  
+⑤ 硬截断兜底：压缩后仍超预算时，先把超过预算一半的单条消息截断，再从最旧 Turn 丢弃，并推进 `summarized_until`；  
 ⑥ 手动 `/compact`：保留最近 4 条，其余旧 Turn 立即压缩。
 
 **轮次限制**：`max_steps` 限制单轮工具调用步数；解析修复最多 2 次且不占步数；总 LLM 调用次数上限 `max_steps + 2`。这两层限制共同防止死循环与成本失控。
 
 ### 3.7 Session 管理
 
-① 每个 session 一个 JSON 文件：`data/sessions/<user>/<session_id>.json`，包含 `session_id`、`title`、`messages`、`summary`、`summarized_until`、`todo_state`、`turn_count`、`created_at`、`updated_at`；
-② 写入采用临时文件 + `os.replace` 原子替换，避免进程中断写坏文件；
-③ `list()` 按 `updated_at` 降序；损坏的会话文件跳过并记录告警，不影响其他会话加载；
-④ 所有存储路径都按 `user` 与 `session_id` 隔离，`session_id` 做合法性校验防路径穿越；
+① 每个 session 一个 JSON 文件：`data/sessions/<user>/<session_id>.json`，包含 `session_id`、`title`、`messages`、`summary`、`summarized_until`、`todo_state`、`turn_count`、`created_at`、`updated_at`；  
+② 写入采用临时文件 + `os.replace` 原子替换，避免进程中断写坏文件；  
+③ `list()` 按 `updated_at` 降序；损坏的会话文件跳过并记录告警，不影响其他会话加载；  
+④ 所有存储路径都按 `user` 与 `session_id` 隔离，`session_id` 做合法性校验防路径穿越；  
 ⑤ 待办状态存放在 `session.todo_state`，因此窗口 1 与窗口 2 的待办互不影响；长期记忆按 `user` 共享（同一用户的窗口能记住相同偏好，见第 5 节）。
+
 
 ### 3.8 LLM 客户端与流式输出
 
