@@ -338,7 +338,8 @@ def test_native_mode_tool_calls(loop_factory):
     assistant_tool_msg = session.messages[1]
     assert assistant_tool_msg.extra["tool_calls"][0]["id"] == "call_n1"
     assert session.messages[2].role == "tool" and session.messages[2].tool_call_id == "call_n1"
-    assert _chat_calls(llm)[0]["tools"] is not None
+    sent_tools = _chat_calls(llm)[0]["tools"]
+    assert sent_tools and all(t["type"] == "function" and t["function"]["name"] for t in sent_tools)
 
 
 def test_memory_recalled_once_and_reused_across_steps(loop_factory):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from miniagent.context import (
     build_messages,
+    build_system_prompt,
     compact_now,
     estimate_tokens,
     hard_truncate,
@@ -121,3 +122,10 @@ def test_build_messages_injection_order(cfg_factory):
     assert system.find("### calculator") < system.find("## 相关长期记忆") < system.find("## 本会话摘要")
     assert "用户叫小明" in system and "会话摘要内容" in system
     assert [m.content for m in messages[1:]] == [m.content for m in session.messages]
+
+
+def test_system_prompt_example_uses_single_braces(cfg_factory):
+    cfg = cfg_factory()
+    system = build_system_prompt(cfg, load_builtin_tools(), [], "")
+    assert '<tool_call>{"name": "工具名"' in system
+    assert "{{" not in system

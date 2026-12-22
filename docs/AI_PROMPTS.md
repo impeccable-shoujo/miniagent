@@ -35,6 +35,7 @@
 | 4. 测试 | `进入阶段4` | 11 个测试文件 102 条用例；`pytest` 100 passed / 2 skipped；修复 4 个测试阶段问题；产出 `docs/03-测试报告.md` | 确认全绿与验收对照，认可已知限制说明 |
 | 5. 交付初稿 | `继续阶段5` | `README.md`、`requirements.txt`、`docs/AI_PROMPTS.md`；密钥扫描、git 提交并推送 GitHub | 审核后认为「AI 执行 → 确认 → 全绿」的叙事过弱，要求补真实 review |
 | 5b. 复审与加固 | `按你说的「阶段门禁与 Review 记录」进行修改` | 做一轮代码/测试真实复审：修复 7 个问题、补 21 条用例、7 组反例验证、覆盖率 86%、干净副本复跑；重写 `AI_PROMPTS.md` 第 3 节并同步文档 | 复核发现的问题、修复与验证证据，更新交付 |
+| 6. 真实模型验证 | `这是我的阿里百炼api-key，你使用加密访问，并且检查是否有泄露风险，…，deepseek-v4.1-flash-1214你使用这个模型跑一下测试。` | 通过本地 `.env`（gitignore）注入 Key；`pytest -m live` 首次暴露 R8（tools 格式 400）；修复后 live 3 passed，并跑通 run/chat/native/记忆召回；扫描密钥泄露风险 | 确认 Key 不入库、运行数据已清理；发现 2 个只有真实端点才能暴露的缺陷 |
 
 **贯穿全程的硬约束（写进规划与开发文档，后续每次生成都要求遵守）**
 
@@ -84,8 +85,9 @@
 | SSE 流式与聚合 | 读 `llm.py`：逐行解析、跨 chunk `tool_calls` 按 index 聚合、错误分类；补端到端断流用例 | 通过；补 2 条测试（见 3.3） |
 | 流式渲染状态机 | 读 `cli.py`：标签跨 chunk、ANSI 样式只在切换时发送、非 TTY 降级；反例验证 M4 | 通过 |
 | CLI 边界 | 读 `cli.py` 斜杠命令与 REPL | 发现 R6（`/history 0` 显示全部），已修；补 REPL 端到端用例 |
+| 真实端点请求体 | 用真实 Key 跑 `pytest -m live`，读 trace 中的 `parse_error`/`llm_response` | 发现 R8（tools 格式 400，阻断）、R9（提示模板双花括号导致模型照抄），已修并补用例 |
 
-**复审发现并修复的 7 个问题**
+**复审发现并修复的 9 个问题**
 
 | 编号 | 问题（复现） | 定位 | 修复 | 回归测试 |
 |---|---|---|---|---|
@@ -96,8 +98,10 @@
 | R5 | `--user "../../evil"` 可让记忆/会话文件逃出数据目录 | `config.py`、`session.py`、`memory.py` | 新增 `safe_user()` 清洗路径字符并限长 40 | `test_safe_user_strips_path_characters` 等 3 条 |
 | R6 | `/history 0` 因 `[-0:]` 返回全部历史 | `cli.py::handle_command` | `count > 0` 才遍历 | `test_history_zero_shows_nothing` |
 | R7 | `STREAM=maybe` 被当成 `False` | `config.py::_env_bool` | 非法值回退默认值 | `test_invalid_env_values_fall_back_and_clamp` |
+| R8 | 真实调用全部 400 `only function tools are supported`，`run_turn` 返回 `llm_error` | `tools/__init__.py::ToolRegistry.schemas` 返回裸 schema，未包 `{"type":"function","function":{...}}` | 改为标准 OpenAI tools 格式 | `test_schemas_use_openai_tools_format`、`test_native_mode_tool_calls` |
+| R9 | 真实模型输出 `<tool_call>{{...}}</tool_call>`，触发一次 `parse_error` 修复；每次工具调用多一次往返 | 系统提示模板沿用 `.format()` 风格双花括号，但实际用 `.replace()` 渲染，示例原样发给模型 | 模板改单层花括号；解析器剥离多余的 `{{}}` 一层 | `test_system_prompt_example_uses_single_braces`、`test_double_brace_tool_call_tolerated` |
 
-> 说明：R1 是阻断级问题（可让主循环崩溃），其余为健壮性/一致性问题；复审前均无对应测试，修复时同步补了回归用例。
+> 说明：R1、R8 是阻断级问题（可让主循环崩溃 / 真实请求全失败），其余为健壮性/一致性问题；复审前均无对应测试，修复时同步补了回归用例。R8 特别说明：离线 123 条用例全绿时真实端点一次请求都过不去，mock 无法替代真实服务端验证。
 
 ### 3.3 测试阶段：用例审查
 
@@ -157,16 +161,17 @@
 | 检查项 | 方法 | 结果 |
 |---|---|---|
 | 干净副本可运行 | 排除 `.git`、`data/`、`.workbuddy/`、缓存的本地副本，以及从 GitHub 克隆到临时目录的副本中运行 `pytest`、`doctor`、mock `run` | 全绿；doctor 显示 5 个工具、语料就绪；mock `run` 返回 328 |
-| 密钥与隐私 | 全仓库扫描 `sk-` 与硬编码 key；检查 `.gitignore`、`.env.example`、`doctor` 输出 | 无真实 Key；`.env`/`data/`/`.workbuddy/` 已忽略；`doctor` 只显示掩码 |
+| 密钥与隐私 | 全仓库扫描 `sk-` 与硬编码 key；检查 `.gitignore`、`.env.example`、`doctor` 输出；检查 git 追踪文件/历史/运行数据目录是否出现真实 Key | 无真实 Key；`.env` 被 gitignore 且未被追踪；`data/`、`.workbuddy/` 已忽略；`doctor` 只显示掩码；trace/session/memory 不含 Key |
+| 真实模型验证 | 本地 `.env` 注入百炼 Key 后运行 `pytest -m live`、`run`（auto 流式 / native）、多窗口 `chat` 与记忆召回 | live 3 passed；R8/R9 修复后无 `parse_error`；native 正常；跨会话记忆召回成功；首 token 约 0.6–0.9s |
 | 文档与代码一致 | 交叉核对 README / 规划 / 开发文档 / 测试报告中的数字、路径、依赖、命令 | 修正 4 处不一致：旧「零第三方依赖」表述、`python-dotenv` 旧描述、会话路径缺 `<user>`、用例数 87/102 与写死的测试耗时 |
 | 必答项一致 | 对照 README 第 5 节 memory 召回时机/放置位置与 `loop.py`/`memory.py`/`context.py` 实现及测试 | 一致；新增多步复用用例佐证 |
 | Git 状态 | `git status`、提交并推送公开仓库 | 推送后工作区与 `origin/main` 同步 |
 
 ### 3.7 门禁结论与未验证项
 
-**已通过**：离线测试 120 passed / 3 skipped；覆盖率 86%；7 组变异全部变红；干净副本复跑通过；无密钥泄露；文档一致。
+**已通过**：离线测试 123 passed / 3 skipped；覆盖率 86%；7 组变异全部变红；干净副本复跑通过；无密钥泄露；文档一致；真实模型（`deepseek-v4.1-flash-1214` @ 阿里百炼兼容端点）live 3 passed，auto 流式 / native / 多窗口 / 记忆召回均通过。
 
-**未验证 / 已知风险**：① 无真实 `LLM_API_KEY`，3 条 `live` 用例未运行，真实模型协议遵循率与 native `tool_calls` 切换仍待验证；② 流式中断重试会重新输出完整答案，已打印的半截文字无法撤回（历史不受影响）；③ 未做多进程并发写同一 session 的锁。
+**未验证 / 已知风险**：① 真实模型只验证了一个厂商的一个模型，其他模型的协议遵循率未验证；② 流式中断重试会重新输出完整答案，已打印的半截文字无法撤回（历史不受影响）；③ 未做多进程并发写同一 session 的锁。
 
 ---
 
@@ -257,11 +262,12 @@ Agent 运行时本身依赖三类 Prompt，均以中文编写、约束输出格�
 ① 先写规划与开发文档，把输出协议、状态机、压缩边界、记忆位置提前定死，编码阶段几乎无返工；
 ② 阶段 5 没有停在「100 passed」，而是做真实复审，抓到 1 个阻断级崩溃（复数结果）、3 个隔离/健壮性问题与 1 个测试结构性弱点；
 ③ 反例验证证明了测试有效性，并暴露出「测试结构碰巧通过」的隐蔽问题；
-④ 交付前做了文档一致性、密钥扫描与干净副本复跑，修正了 4 处会被面试官抓到的细节不一致。
+④ 交付前做了文档一致性、密钥扫描与干净副本复跑，修正了 4 处会被面试官抓到的细节不一致；
+⑤ 接入真实模型后又抓到 2 个离线全绿也暴露不了的问题（R8 tools 格式 400、R9 提示模板双花括号），并在 trace 中确认修复后不再触发解析修复。
 
 **可以改进的地方**
 
-① 无真实 Key，3 条 `live` 用例未运行；接入真实模型后应补跑并记录协议遵循率、解析修复触发率与流式表现；
+① 真实模型只验证了一个厂商的一个模型，其他模型的协议遵循率与解析修复触发率未验证；
 ② 流式中断重试的终端体验可改进（如重试前打印提示或使用终端清行控制符）；
 ③ 词项召回对同义改写不敏感，可增加记忆容量上限与可选向量召回；
 ④ token 估算为启发式，接入真实模型后可换用对应 tokenizer；
@@ -276,7 +282,7 @@ Agent 运行时本身依赖三类 Prompt，均以中文编写、约束输出格�
 ## 7. 复现命令
 
 ```bash
-python -m pytest -q                                    # 120 passed, 3 skipped
+python -m pytest -q                                    # 123 passed, 3 skipped
 python -m pytest --cov=miniagent --cov-report=term-missing   # 覆盖率 86%（需 pytest-cov）
 LLM_API_KEY=... python -m pytest -m live -q            # 真实模型冒烟（3 条）
 python -m miniagent doctor                             # 配置/工具/语料自检

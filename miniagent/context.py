@@ -19,7 +19,7 @@ SYSTEM_PROMPT_TEMPLATE = """你是 MiniAgent，一个简洁、可靠的中文 AI
 每次回复只能是以下两种形式之一，不要输出协议之外的多余文字：
 1. 需要调用工具时：
 <thought>你的简短思考过程</thought>
-<tool_call>{{"name": "工具名", "arguments": {{参数对象}}}}</tool_call>
+<tool_call>{"name": "工具名", "arguments": {参数对象}}</tool_call>
 （同一轮可连续输出多个 <tool_call> 块）
 2. 直接回答或已获得足够信息时：
 <thought>你的简短思考过程</thought>

@@ -17,7 +17,7 @@
 ⑥ **长期记忆**：每轮结束后独立调用抽取用户长期事实，去重持久化；下一轮开头按词项相关度召回 Top-K。召回时机与放置方式见 [第 5 节](#5-memory-召回时机与放置方式必答项)。
 ⑦ **SSE 流式输出**：逐行解析 SSE、实时渲染思考过程与最终答案、跨 chunk 聚合 `tool_calls`，记录首 token 延迟；`--no-stream` 可降级。
 ⑧ **异常处理与可观测性**：LLM 可重试错误指数退避 3 次、工具错误统一转成 `{ok:false,error,hint}` 回灌、会话损坏跳过告警；每个 session 一份 JSONL trace，`/trace` 可回放。
-⑨ **离线 Mock 与测试**：`--llm mock` 无 Key 可完整演示；`pytest` 离线 **120 passed, 3 skipped**（3 条真实模型用例默认跳过）。
+⑨ **离线 Mock 与测试**：`--llm mock` 无 Key 可完整演示；`pytest` 离线 **123 passed, 3 skipped**（3 条真实模型用例默认跳过）；配置真实 Key 后 `pytest -m live` **3 passed**。
 
 ---
 
@@ -99,7 +99,7 @@ python -m miniagent chat --no-stream
 ### 2.6 测试
 
 ```bash
-pytest                       # 离线全量：120 passed, 3 skipped
+pytest                       # 离线全量：123 passed, 3 skipped
 pytest -m live               # 真实模型冒烟（需先设置 LLM_API_KEY）
 pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 ```
@@ -315,7 +315,7 @@ miniagent/                            # 仓库根目录
 ├── knowledge/
 │   ├── search_corpus.json            # 离线搜索语料（10 条）
 │   └── docs/                         # read_docs 可读文档（3 篇）
-├── tests/                            # 12 个测试文件，123 条用例（120 离线 + 3 live）
+├── tests/                            # 12 个测试文件，126 条用例（123 离线 + 3 live）
 ├── docs/
 │   ├── 01-产品规划.md / 02-开发文档.md / 03-测试报告.md
 │   └── AI_PROMPTS.md                 # AI Prompt 与问题解决记录
@@ -418,25 +418,25 @@ MiniAgent 的「记忆」分两层，职责不同：**会话摘要**属于当前
 
 ```text
 $ pytest
-120 passed, 3 skipped
+123 passed, 3 skipped
 ```
 
 | 测试文件 | 用例数 | 覆盖重点 |
 |---|---|---|
-| `tests/test_parser.py` | 15 | 协议解析、容错、边界、native 转换 |
+| `tests/test_parser.py` | 16 | 协议解析、容错、双层花括号、边界、native 转换 |
 | `tests/test_schema.py` | 6 | Schema 校验各类型与约束 |
 | `tests/test_tools.py` | 18 | 5 个工具的正常/异常/边界、复数与非法幂结果、session 隔离 |
-| `tests/test_registry.py` | 7 | 注册、重名、未知工具、Schema 失败、异常捕获、不可序列化结果、`@tool` |
+| `tests/test_registry.py` | 8 | 注册、重名、未知工具、Schema 失败、OpenAI tools 格式、异常捕获、不可序列化结果、`@tool` |
 | `tests/test_session.py` | 7 | 往返、排序、损坏文件、原子写、按 user 隔离、非法字段、用户标识清洗 |
 | `tests/test_config.py` | 4 | `.env` 加载与不覆盖、非法值回退与钳制、Key 掩码、用户标识清洗 |
-| `tests/test_context.py` | 8 | token 估算、压缩边界、抽取式降级、硬截断、注入顺序 |
+| `tests/test_context.py` | 9 | token 估算、压缩边界、抽取式降级、硬截断、注入顺序、提示示例格式 |
 | `tests/test_memory.py` | 9 | 去重、召回排序、tags 容错、解析过滤、失败静默、开关、用户路径安全 |
 | `tests/test_llm_stream.py` | 12 | SSE 分块、`[DONE]`、跨 chunk `tool_calls`、非法行跳过、流中断可重试、错误分类、模式转换 |
 | `tests/test_loop.py` | 22 | 主循环全分支、修复、重试、断流端到端重试、收尾、追问、隔离、记忆复用、trace |
 | `tests/test_cli.py` | 12 | 流式状态机、斜杠命令、`/history 0`、REPL 端到端、doctor、离线运行、缺 Key 返回码 |
-| `tests/test_live.py` | 3（默认跳过） | 真实模型直答、calculator 调用、流式输出 |
+| `tests/test_live.py` | 3 | 真实模型直答、calculator 调用、流式输出（2026-12-22 对 `deepseek-v4.1-flash-1214` 验证通过） |
 
-阶段 5 做了一轮真实复审：修复 7 个代码/健壮性问题、新增 21 条用例（含 1 条 live）、把 `test_compression_never_splits_tool_pairs` 的结构性弱点补强；7 组反例（变异）验证全部按预期变红，离线覆盖率 86%，排除缓存与数据的干净副本复跑通过。详细清单见 [docs/AI_PROMPTS.md](docs/AI_PROMPTS.md) 第 3 节与 [docs/03-测试报告.md](docs/03-测试报告.md)。
+阶段 5 做了一轮真实复审：修复 7 个代码/健壮性问题、新增 21 条用例（含 1 条 live）、把 `test_compression_never_splits_tool_pairs` 的结构性弱点补强；7 组反例（变异）验证全部按预期变红，离线覆盖率 86%，排除缓存与数据的干净副本复跑通过。随后接入真实模型（阿里百炼 `deepseek-v4.1-flash-1214`）验证：live 3 条通过，并发现并修复 2 个只有真实端点才能暴露的问题（tools 请求格式错误、系统提示示例双花括号导致模型照抄）。详细清单见 [docs/AI_PROMPTS.md](docs/AI_PROMPTS.md) 第 3 节与 [docs/03-测试报告.md](docs/03-测试报告.md)。
 
 ---
 
@@ -452,7 +452,7 @@ $ pytest
 
 **已知限制**
 
-① `search` 与 `weather` 使用离线 mock 数据，`RuleLLM` 仅用于无 Key 演示，真实回答质量取决于接入的模型；当前环境未配置真实 `LLM_API_KEY`，3 条 `live` 用例处于跳过状态；
+① `search` 与 `weather` 使用离线 mock 数据，`RuleLLM` 仅用于无 Key 演示，真实回答质量取决于接入的模型；真实模型仅验证了 `deepseek-v4.1-flash-1214` 一个模型；
 ② 记忆召回基于词项重合，不做语义向量检索，同义改写可能漏召回；
 ③ token 估算为保守启发式（中文 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token），未使用模型 tokenizer；
 ④ 仅支持单进程 CLI，未做多进程并发写同一 session 的锁；无 Web UI；

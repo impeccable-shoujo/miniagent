@@ -116,3 +116,10 @@ def test_native_conversion():
     res_final = parse_native("直接回答", [])
     assert res_final.final == "直接回答"
     assert parse_native("", []).parse_error
+
+
+def test_double_brace_tool_call_tolerated():
+    res = parse_llm_output('<tool_call>{{"name": "calculator", "arguments": {"expression": "1+1"}}}</tool_call>')
+    assert res.parse_error is None
+    assert res.tool_calls[0].name == "calculator"
+    assert res.tool_calls[0].arguments == {"expression": "1+1"}

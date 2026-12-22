@@ -62,8 +62,16 @@ class ToolRegistry:
         return list(self._tools)
 
     def schemas(self) -> list[dict]:
+        """OpenAI 兼容 tools 格式；裸的 function 字典会被服务端以 400 拒绝。"""
         return [
-            {"name": spec.name, "description": spec.description, "parameters": spec.parameters}
+            {
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                },
+            }
             for spec in self._tools.values()
         ]
 

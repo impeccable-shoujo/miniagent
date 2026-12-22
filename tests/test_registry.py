@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from miniagent.errors import ToolRegistrationError
-from miniagent.tools import ToolContext, ToolRegistry, ToolSpec, default_registry, tool
+from miniagent.tools import ToolContext, ToolRegistry, ToolSpec, default_registry, load_builtin_tools, tool
 
 
 def _ctx(tmp_path):
@@ -66,6 +66,16 @@ def test_unserializable_result_is_converted_to_failure():
     r = reg.execute("weird", {}, _ctx(None))
     assert not r.ok and "无法序列化" in r.error
     assert '"ok": false' in r.text
+
+
+def test_schemas_use_openai_tools_format():
+    reg = load_builtin_tools()
+    schemas = reg.schemas()
+    assert {s["type"] for s in schemas} == {"function"}
+    for s in schemas:
+        fn = s["function"]
+        assert fn["name"] in reg.names()
+        assert fn["description"] and fn["parameters"]["type"] == "object"
 
 
 def test_tool_decorator_registers_into_default_registry():

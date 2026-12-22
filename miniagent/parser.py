@@ -39,17 +39,25 @@ def strip_code_fence(text: str) -> str:
 
 
 def _loads_tolerant(candidate: str):
-    """先直接解析，失败再尝试截取首尾大括号，仍失败返回 (None, 错误信息)。"""
-    try:
-        return json.loads(candidate), ""
-    except json.JSONDecodeError as first:
-        start, end = candidate.find("{"), candidate.rfind("}")
-        if start != -1 and end > start:
-            try:
-                return json.loads(candidate[start : end + 1]), ""
-            except json.JSONDecodeError as second:
-                return None, str(second)
-        return None, str(first)
+    """先直接解析，失败再剥离模型多写的双层花括号或截取首尾大括号，仍失败返回 (None, 错误信息)。"""
+    attempts = [candidate]
+    stripped = candidate.strip()
+    # 部分模型会照抄模板把 JSON 写成 {{...}}，剥掉多余的一层再试
+    if stripped.startswith("{{") and stripped.endswith("}}"):
+        attempts.append(stripped[1:-1])
+    last_error = ""
+    for text in attempts:
+        try:
+            return json.loads(text), ""
+        except json.JSONDecodeError as exc:
+            last_error = str(exc)
+    start, end = candidate.find("{"), candidate.rfind("}")
+    if start != -1 and end > start:
+        try:
+            return json.loads(candidate[start : end + 1]), ""
+        except json.JSONDecodeError as exc:
+            last_error = str(exc)
+    return None, last_error
 
 
 def _parse_tool_call_block(block: str, index: int) -> ToolCall:
