@@ -156,7 +156,7 @@
 
 | 检查项 | 方法 | 结果 |
 |---|---|---|
-| 干净副本可运行 | 排除 `.git`、`data/`、`.workbuddy/`、缓存的副本中运行 `pytest`、`doctor`、mock `run` | 全绿；doctor 显示 5 个工具、语料就绪；mock `run` 返回 328 |
+| 干净副本可运行 | 排除 `.git`、`data/`、`.workbuddy/`、缓存的本地副本，以及从 GitHub 克隆到临时目录的副本中运行 `pytest`、`doctor`、mock `run` | 全绿；doctor 显示 5 个工具、语料就绪；mock `run` 返回 328 |
 | 密钥与隐私 | 全仓库扫描 `sk-` 与硬编码 key；检查 `.gitignore`、`.env.example`、`doctor` 输出 | 无真实 Key；`.env`/`data/`/`.workbuddy/` 已忽略；`doctor` 只显示掩码 |
 | 文档与代码一致 | 交叉核对 README / 规划 / 开发文档 / 测试报告中的数字、路径、依赖、命令 | 修正 4 处不一致：旧「零第三方依赖」表述、`python-dotenv` 旧描述、会话路径缺 `<user>`、用例数 87/102 与写死的测试耗时 |
 | 必答项一致 | 对照 README 第 5 节 memory 召回时机/放置位置与 `loop.py`/`memory.py`/`context.py` 实现及测试 | 一致；新增多步复用用例佐证 |
