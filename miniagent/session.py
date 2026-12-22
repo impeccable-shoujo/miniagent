@@ -1,0 +1,160 @@
+"""会话模型与 JSON 持久化。"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .errors import SessionCorruptError, SessionNotFoundError
+
+_SID_RE = re.compile(r"^s_[A-Za-z0-9]+$")
+
+
+@dataclass
+class Message:
+    role: str
+    content: str
+    name: str | None = None
+    tool_call_id: str | None = None
+    extra: dict | None = None
+    ts: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict:
+        data: dict = {"role": self.role, "content": self.content, "ts": self.ts}
+        if self.name:
+            data["name"] = self.name
+        if self.tool_call_id:
+            data["tool_call_id"] = self.tool_call_id
+        if self.extra:
+            data["extra"] = self.extra
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Message":
+        return cls(
+            role=data.get("role", "user"),
+            content=data.get("content", ""),
+            name=data.get("name"),
+            tool_call_id=data.get("tool_call_id"),
+            extra=data.get("extra"),
+            ts=float(data.get("ts", time.time())),
+        )
+
+
+@dataclass
+class Session:
+    session_id: str
+    user: str = "default"
+    title: str = ""
+    created_at: float = 0.0
+    updated_at: float = 0.0
+    messages: list[Message] = field(default_factory=list)
+    summary: str = ""
+    summarized_until: int = 0
+    todo_state: list[dict] = field(default_factory=list)
+    turn_count: int = 0
+
+    def to_dict(self) -> dict:
+        return {
+            "session_id": self.session_id,
+            "user": self.user,
+            "title": self.title,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "summary": self.summary,
+            "summarized_until": self.summarized_until,
+            "turn_count": self.turn_count,
+            "todo_state": self.todo_state,
+            "messages": [m.to_dict() for m in self.messages],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Session":
+        if not isinstance(data, dict) or "session_id" not in data:
+            raise SessionCorruptError("会话文件缺少必要字段")
+        messages = [Message.from_dict(m) for m in data.get("messages", [])]
+        return cls(
+            session_id=str(data["session_id"]),
+            user=str(data.get("user", "default")),
+            title=str(data.get("title", "")),
+            created_at=float(data.get("created_at", 0.0)),
+            updated_at=float(data.get("updated_at", 0.0)),
+            messages=messages,
+            summary=str(data.get("summary", "")),
+            summarized_until=int(data.get("summarized_until", 0)),
+            todo_state=list(data.get("todo_state", [])),
+            turn_count=int(data.get("turn_count", 0)),
+        )
+
+
+@dataclass
+class SessionMeta:
+    session_id: str
+    title: str
+    turn_count: int
+    updated_at: float
+
+
+class SessionStore:
+    def __init__(self, data_dir: Path | str, user: str = "default"):
+        self.dir = Path(data_dir) / "sessions"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.user = user
+        self.warnings: list[str] = []
+
+    def _path(self, session_id: str) -> Path:
+        if not isinstance(session_id, str) or not _SID_RE.match(session_id):
+            raise SessionNotFoundError(f"会话 ID 非法或不存在: {session_id}")
+        return self.dir / f"{session_id}.json"
+
+    def create(self, title: str | None = None) -> Session:
+        now = time.time()
+        session = Session(
+            session_id="s_" + uuid.uuid4().hex[:8],
+            user=self.user,
+            title=title or f"新会话 {time.strftime('%Y-%m-%d %H:%M')}",
+            created_at=now,
+            updated_at=now,
+        )
+        self.save(session)
+        return session
+
+    def load(self, session_id: str) -> Session:
+        path = self._path(session_id)
+        if not path.is_file():
+            raise SessionNotFoundError(f"会话不存在: {session_id}")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return Session.from_dict(data)
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            raise SessionCorruptError(f"会话文件损坏: {session_id}: {exc}") from exc
+
+    def save(self, session: Session) -> None:
+        session.updated_at = time.time()
+        path = self._path(session.session_id)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def list(self) -> list[SessionMeta]:
+        metas: list[SessionMeta] = []
+        for path in sorted(self.dir.glob("s_*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                metas.append(
+                    SessionMeta(
+                        session_id=str(data["session_id"]),
+                        title=str(data.get("title", "")),
+                        turn_count=int(data.get("turn_count", 0)),
+                        updated_at=float(data.get("updated_at", 0.0)),
+                    )
+                )
+            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                self.warnings.append(f"跳过损坏的会话文件 {path.name}: {exc}")
+        metas.sort(key=lambda meta: meta.updated_at, reverse=True)
+        return metas
