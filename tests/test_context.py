@@ -79,7 +79,7 @@ def test_compression_falls_back_to_extractive(tmp_path, cfg_factory):
 
 def test_compression_never_splits_tool_pairs(tmp_path, cfg_factory):
     cfg = cfg_factory(context_budget=400)
-    session = _session(8, tool_turns=8)
+    session = _session(8, tool_turns=7)
     tracer = Tracer(cfg.data_dir, session.session_id)
     llm = ScriptedLLM([{"purpose": "compress", "text": "摘要"}])
     assert maybe_compress(session, cfg, llm, tracer, base_tokens=0) is True

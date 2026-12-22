@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .config import safe_user
 from .errors import SessionCorruptError, SessionNotFoundError
 
 _SID_RE = re.compile(r"^s_[A-Za-z0-9]+$")
@@ -77,7 +78,14 @@ class Session:
     def from_dict(cls, data: dict) -> "Session":
         if not isinstance(data, dict) or "session_id" not in data:
             raise SessionCorruptError("会话文件缺少必要字段")
-        messages = [Message.from_dict(m) for m in data.get("messages", [])]
+        raw_messages = data.get("messages", [])
+        if not isinstance(raw_messages, list) or any(not isinstance(m, dict) for m in raw_messages):
+            raise SessionCorruptError("messages 字段格式非法")
+        raw_todos = data.get("todo_state", [])
+        if not isinstance(raw_todos, list):
+            raise SessionCorruptError("todo_state 字段格式非法")
+        messages = [Message.from_dict(m) for m in raw_messages]
+        summarized_until = max(0, min(int(data.get("summarized_until", 0)), len(messages)))
         return cls(
             session_id=str(data["session_id"]),
             user=str(data.get("user", "default")),
@@ -86,8 +94,8 @@ class Session:
             updated_at=float(data.get("updated_at", 0.0)),
             messages=messages,
             summary=str(data.get("summary", "")),
-            summarized_until=int(data.get("summarized_until", 0)),
-            todo_state=list(data.get("todo_state", [])),
+            summarized_until=summarized_until,
+            todo_state=raw_todos,
             turn_count=int(data.get("turn_count", 0)),
         )
 
@@ -102,9 +110,9 @@ class SessionMeta:
 
 class SessionStore:
     def __init__(self, data_dir: Path | str, user: str = "default"):
-        self.dir = Path(data_dir) / "sessions"
+        self.user = safe_user(user)
+        self.dir = Path(data_dir) / "sessions" / self.user
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.user = user
         self.warnings: list[str] = []
 
     def _path(self, session_id: str) -> Path:
@@ -131,7 +139,7 @@ class SessionStore:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return Session.from_dict(data)
-        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError) as exc:
             raise SessionCorruptError(f"会话文件损坏: {session_id}: {exc}") from exc
 
     def save(self, session: Session) -> None:
@@ -146,15 +154,16 @@ class SessionStore:
         for path in sorted(self.dir.glob("s_*.json")):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
+                session = Session.from_dict(data)
                 metas.append(
                     SessionMeta(
-                        session_id=str(data["session_id"]),
-                        title=str(data.get("title", "")),
-                        turn_count=int(data.get("turn_count", 0)),
-                        updated_at=float(data.get("updated_at", 0.0)),
+                        session_id=session.session_id,
+                        title=session.title,
+                        turn_count=session.turn_count,
+                        updated_at=session.updated_at,
                     )
                 )
-            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError, SessionCorruptError) as exc:
                 self.warnings.append(f"跳过损坏的会话文件 {path.name}: {exc}")
         metas.sort(key=lambda meta: meta.updated_at, reverse=True)
         return metas

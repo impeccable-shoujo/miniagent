@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+_USER_UNSAFE_RE = re.compile(r"[^0-9A-Za-z_\-\u4e00-\u9fff]+")
+
+
+def safe_user(user: str) -> str:
+    """把用户标识收敛成安全的单层目录名，避免 --user 携带路径穿越字符。"""
+    cleaned = _USER_UNSAFE_RE.sub("_", (user or "").strip()).strip("_")
+    return cleaned[:40] or "default"
 
 
 def _load_dotenv(path: Path) -> None:
@@ -30,7 +39,12 @@ def _env_bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
         return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    return default
 
 
 def _env_int(name: str, default: int, lo: int | None = None, hi: int | None = None) -> int:
@@ -90,7 +104,7 @@ class Config:
             memory_top_k=_env_int("MEMORY_TOP_K", 3, lo=0, hi=20),
             memory_enabled=_env_bool("MEMORY_ENABLED", True),
             data_dir=Path(os.environ.get("MINIAGENT_DATA_DIR", "data")),
-            user=os.environ.get("MINIAGENT_USER", "default").strip() or "default",
+            user=safe_user(os.environ.get("MINIAGENT_USER", "default")),
             llm_provider=provider,
             temperature=_env_float("LLM_TEMPERATURE", 0.2),
             request_timeout=_env_float("REQUEST_TIMEOUT", 60.0),

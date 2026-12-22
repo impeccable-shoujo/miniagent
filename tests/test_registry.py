@@ -60,6 +60,14 @@ def test_handler_exception_is_captured():
     assert not r.ok and "工具执行异常" in r.error and "炸了" in r.error
 
 
+def test_unserializable_result_is_converted_to_failure():
+    reg = ToolRegistry()
+    reg.register(ToolSpec("weird", "返回不可序列化对象", {"type": "object", "properties": {}}, lambda args, ctx: {"v": complex(1, 2)}))
+    r = reg.execute("weird", {}, _ctx(None))
+    assert not r.ok and "无法序列化" in r.error
+    assert '"ok": false' in r.text
+
+
 def test_tool_decorator_registers_into_default_registry():
     @tool("demo_echo", "演示用回显工具", {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]})
     def demo_echo(args, ctx):

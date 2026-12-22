@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -60,3 +61,34 @@ def test_atomic_save_leaves_no_tmp_and_invalid_id_rejected(tmp_path):
         store.load("../evil")
     with pytest.raises(SessionNotFoundError):
         store.load("s_notexist")
+
+
+def test_sessions_isolated_by_user(tmp_path):
+    alice = SessionStore(tmp_path / "data", user="alice")
+    bob = SessionStore(tmp_path / "data", user="bob")
+    session = alice.create("alice-only")
+    assert alice.dir != bob.dir
+    assert bob.list() == []
+    assert alice.load(session.session_id).title == "alice-only"
+    with pytest.raises(SessionNotFoundError):
+        bob.load(session.session_id)
+
+
+def test_malformed_session_fields_raise_corrupt_error(tmp_path):
+    store = SessionStore(tmp_path / "data")
+    payloads = {
+        "s_bad1": {"session_id": "s_bad1", "messages": ["oops"]},
+        "s_bad2": {"session_id": "s_bad2", "messages": "bad"},
+        "s_bad3": {"session_id": "s_bad3", "todo_state": {"a": 1}},
+    }
+    for name, payload in payloads.items():
+        (store.dir / f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(SessionCorruptError):
+            store.load(name)
+    assert store.list() == []
+    assert len(store.warnings) == 3
+
+
+def test_user_identifier_cannot_escape_data_dir(tmp_path):
+    store = SessionStore(tmp_path / "data", user="../../evil")
+    assert store.dir.resolve().is_relative_to((tmp_path / "data").resolve())

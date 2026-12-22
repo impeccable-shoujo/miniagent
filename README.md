@@ -17,7 +17,7 @@
 ⑥ **长期记忆**：每轮结束后独立调用抽取用户长期事实，去重持久化；下一轮开头按词项相关度召回 Top-K。召回时机与放置方式见 [第 5 节](#5-memory-召回时机与放置方式必答项)。
 ⑦ **SSE 流式输出**：逐行解析 SSE、实时渲染思考过程与最终答案、跨 chunk 聚合 `tool_calls`，记录首 token 延迟；`--no-stream` 可降级。
 ⑧ **异常处理与可观测性**：LLM 可重试错误指数退避 3 次、工具错误统一转成 `{ok:false,error,hint}` 回灌、会话损坏跳过告警；每个 session 一份 JSONL trace，`/trace` 可回放。
-⑨ **离线 Mock 与测试**：`--llm mock` 无 Key 可完整演示；`pytest` 离线 **100 passed, 2 skipped**（2 条真实模型用例默认跳过）。
+⑨ **离线 Mock 与测试**：`--llm mock` 无 Key 可完整演示；`pytest` 离线 **120 passed, 3 skipped**（3 条真实模型用例默认跳过）。
 
 ---
 
@@ -99,8 +99,9 @@ python -m miniagent chat --no-stream
 ### 2.6 测试
 
 ```bash
-pytest                       # 离线全量：100 passed, 2 skipped
+pytest                       # 离线全量：120 passed, 3 skipped
 pytest -m live               # 真实模型冒烟（需先设置 LLM_API_KEY）
+pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 ```
 
 ---
@@ -314,7 +315,7 @@ miniagent/                            # 仓库根目录
 ├── knowledge/
 │   ├── search_corpus.json            # 离线搜索语料（10 条）
 │   └── docs/                         # read_docs 可读文档（3 篇）
-├── tests/                            # 11 个测试文件，102 条用例
+├── tests/                            # 12 个测试文件，123 条用例（120 离线 + 3 live）
 ├── docs/
 │   ├── 01-产品规划.md / 02-开发文档.md / 03-测试报告.md
 │   └── AI_PROMPTS.md                 # AI Prompt 与问题解决记录
@@ -404,7 +405,7 @@ MiniAgent 的「记忆」分两层，职责不同：**会话摘要**属于当前
 | `MEMORY_ENABLED` | `true` | 是否启用长期记忆抽取与召回 |
 | `MEMORY_TOP_K` | `3` | 每轮召回条数 |
 | `MINIAGENT_DATA_DIR` | `data` | 数据目录 |
-| `MINIAGENT_USER` | `default` | 用户标识（长期记忆按用户隔离） |
+| `MINIAGENT_USER` | `default` | 用户标识（会话目录与长期记忆按用户隔离，非法路径字符会被清理） |
 | `LLM_TEMPERATURE` | `0.2` | 采样温度 |
 | `REQUEST_TIMEOUT` | `60` | 单次请求超时（秒） |
 | `VERBOSE` | `false` | 更多运行信息 |
@@ -417,24 +418,25 @@ MiniAgent 的「记忆」分两层，职责不同：**会话摘要**属于当前
 
 ```text
 $ pytest
-100 passed, 2 skipped in 2.15s
+120 passed, 3 skipped
 ```
 
 | 测试文件 | 用例数 | 覆盖重点 |
 |---|---|---|
 | `tests/test_parser.py` | 15 | 协议解析、容错、边界、native 转换 |
 | `tests/test_schema.py` | 6 | Schema 校验各类型与约束 |
-| `tests/test_tools.py` | 16 | 5 个工具的正常/异常/边界与 session 隔离 |
-| `tests/test_registry.py` | 6 | 注册、重名、未知工具、Schema 失败、异常捕获、`@tool` |
-| `tests/test_session.py` | 4 | 往返、排序、损坏文件、原子写 |
+| `tests/test_tools.py` | 18 | 5 个工具的正常/异常/边界、复数与非法幂结果、session 隔离 |
+| `tests/test_registry.py` | 7 | 注册、重名、未知工具、Schema 失败、异常捕获、不可序列化结果、`@tool` |
+| `tests/test_session.py` | 7 | 往返、排序、损坏文件、原子写、按 user 隔离、非法字段、用户标识清洗 |
+| `tests/test_config.py` | 4 | `.env` 加载与不覆盖、非法值回退与钳制、Key 掩码、用户标识清洗 |
 | `tests/test_context.py` | 8 | token 估算、压缩边界、抽取式降级、硬截断、注入顺序 |
-| `tests/test_memory.py` | 6 | 去重、召回排序、解析过滤、失败静默、开关 |
-| `tests/test_llm_stream.py` | 10 | SSE 分块、`[DONE]`、跨 chunk `tool_calls`、错误分类、模式转换 |
-| `tests/test_loop.py` | 20 | 主循环全分支、修复、重试、收尾、追问、隔离、trace |
-| `tests/test_cli.py` | 9 | 流式状态机、斜杠命令、doctor、离线运行、缺 Key 返回码 |
-| `tests/test_live.py` | 2（默认跳过） | 真实模型直答与 calculator 调用 |
+| `tests/test_memory.py` | 9 | 去重、召回排序、tags 容错、解析过滤、失败静默、开关、用户路径安全 |
+| `tests/test_llm_stream.py` | 12 | SSE 分块、`[DONE]`、跨 chunk `tool_calls`、非法行跳过、流中断可重试、错误分类、模式转换 |
+| `tests/test_loop.py` | 22 | 主循环全分支、修复、重试、断流端到端重试、收尾、追问、隔离、记忆复用、trace |
+| `tests/test_cli.py` | 12 | 流式状态机、斜杠命令、`/history 0`、REPL 端到端、doctor、离线运行、缺 Key 返回码 |
+| `tests/test_live.py` | 3（默认跳过） | 真实模型直答、calculator 调用、流式输出 |
 
-逐条验收对照、测试中发现并修复的 4 个问题、已知限制见 [docs/03-测试报告.md](docs/03-测试报告.md)。
+阶段 5 做了一轮真实复审：修复 7 个代码/健壮性问题、新增 21 条用例（含 1 条 live）、把 `test_compression_never_splits_tool_pairs` 的结构性弱点补强；7 组反例（变异）验证全部按预期变红，离线覆盖率 86%，排除缓存与数据的干净副本复跑通过。详细清单见 [docs/AI_PROMPTS.md](docs/AI_PROMPTS.md) 第 3 节与 [docs/03-测试报告.md](docs/03-测试报告.md)。
 
 ---
 
@@ -450,11 +452,12 @@ $ pytest
 
 **已知限制**
 
-① `search` 与 `weather` 使用离线 mock 数据，`RuleLLM` 仅用于无 Key 演示，真实回答质量取决于接入的模型；
+① `search` 与 `weather` 使用离线 mock 数据，`RuleLLM` 仅用于无 Key 演示，真实回答质量取决于接入的模型；当前环境未配置真实 `LLM_API_KEY`，3 条 `live` 用例处于跳过状态；
 ② 记忆召回基于词项重合，不做语义向量检索，同义改写可能漏召回；
 ③ token 估算为保守启发式（中文 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token），未使用模型 tokenizer；
 ④ 仅支持单进程 CLI，未做多进程并发写同一 session 的锁；无 Web UI；
-⑤ 长期记忆全量加载、无自动淘汰，条目很多时需要增加容量上限或迁移到向量库。
+⑤ 长期记忆全量加载、无自动淘汰，条目很多时需要增加容量上限或迁移到向量库；
+⑥ 流式输出中途断开重试时，已经实时打印的半截文字无法从终端撤回，重试会重新输出完整答案（内部缓冲已丢弃，不会写入历史）。
 
 ---
 
@@ -465,6 +468,6 @@ $ pytest
 | [docs/01-产品规划.md](docs/01-产品规划.md) | 定位、场景、需求拆解、功能规格、验收标准、技术选型 |
 | [docs/02-开发文档.md](docs/02-开发文档.md) | 数据结构、模块接口、解析算法、状态机、时序、存储格式、测试设计 |
 | [docs/03-测试报告.md](docs/03-测试报告.md) | 测试结果、用例分布、验收对照、问题修复记录、已知限制 |
-| [docs/AI_PROMPTS.md](docs/AI_PROMPTS.md) | 开发过程中使用的 AI Prompt、阶段约束、问题解决记录与人工决策 |
+| [docs/AI_PROMPTS.md](docs/AI_PROMPTS.md) | 开发过程中使用的 AI Prompt、阶段门禁与 Review 记录（代码审查、测试审查、反例验证、覆盖率、交付核验）、问题解决记录与人工决策 |
 
 本项目按「产品规划 → 开发文档 → 开发 → 测试 → 交付」流程推进；AI 工具参与文档撰写、代码实现与测试生成，需求约束、方案取舍与验收由人工把关，所有结论以可运行的测试与 trace 为准。

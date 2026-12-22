@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 
 from miniagent.__main__ import main
-from miniagent.cli import Console, StreamPrinter, handle_command, run_doctor, run_one_turn
+from miniagent.cli import Console, StreamPrinter, handle_command, run_chat, run_doctor, run_one_turn
 from miniagent.session import Message
 from miniagent.tools import ToolResult
 
@@ -132,7 +132,34 @@ def test_main_run_mock_offline(tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert code == 0
     assert "3" in out
-    assert len(list((tmp_path / "data" / "sessions").glob("s_*.json"))) == 1
+    assert len(list((tmp_path / "data" / "sessions" / "default").glob("s_*.json"))) == 1
+
+
+def test_history_zero_shows_nothing(loop_factory):
+    loop, llm, session, store, _ = loop_factory([])
+    session.messages.append(Message(role="user", content="不应显示的历史"))
+    console, buf = _console(color=False)
+    handle_command("/history 0", session, store, loop, console, loop.cfg)
+    assert "不应显示的历史" not in buf.getvalue()
+
+
+def test_switch_missing_session_reports_error(loop_factory):
+    loop, llm, session, store, _ = loop_factory([])
+    console, buf = _console(color=False)
+    keep, current = handle_command("/switch s_missing", session, store, loop, console, loop.cfg)
+    assert keep is True and current.session_id == session.session_id
+    assert "不存在" in buf.getvalue()
+
+
+def test_run_chat_repl_end_to_end(cfg_factory, monkeypatch):
+    cfg = cfg_factory(llm_provider="mock")
+    inputs = iter(["算一下 1 + 2", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+    console, buf = _console(color=False)
+    assert run_chat(cfg, console=console) == 0
+    out = buf.getvalue()
+    assert "3" in out and "已保存" in out
+    assert len(list((cfg.data_dir / "sessions" / "default").glob("s_*.json"))) == 1
 
 
 def test_main_openai_without_key_returns_2(tmp_path, capsys, monkeypatch):

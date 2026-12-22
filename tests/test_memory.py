@@ -73,6 +73,26 @@ def test_extract_memories_failure_is_silent(tmp_path, cfg_factory):
     assert events[-1]["payload"]["error"] == "boom"
 
 
+def test_parse_memory_items_handles_invalid_tags():
+    items = parse_memory_items(
+        '[{"text": "a", "tags": null}, {"text": "b", "tags": "abc"}, {"text": "c", "tags": ["偏好", "", 1, null]}]'
+    )
+    assert [item.text for item in items] == ["a", "b", "c"]
+    assert items[0].tags == [] and items[1].tags == []
+    assert items[2].tags == ["偏好", "1"]
+
+
+def test_recall_punctuation_only_query_returns_empty(tmp_path):
+    store = MemoryStore(tmp_path / "data")
+    store.add([MemoryItem(id="m1", text="用户喜欢喝咖啡")])
+    assert store.recall("，。！", top_k=3) == []
+
+
+def test_memory_user_identifier_is_sanitized(tmp_path):
+    store = MemoryStore(tmp_path / "data", user="../../evil")
+    assert store.path.resolve().is_relative_to((tmp_path / "data" / "memory").resolve())
+
+
 def test_memory_disabled_skips_llm(tmp_path, cfg_factory):
     cfg = cfg_factory(memory_enabled=False)
     store = MemoryStore(cfg.data_dir, cfg.user)

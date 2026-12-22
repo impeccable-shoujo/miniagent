@@ -38,6 +38,25 @@ def test_calculator_power_limit(tmp_path):
     assert not r.ok and "过大" in r.error
 
 
+def test_calculator_rejects_non_real_and_invalid_power_results(tmp_path):
+    reg = load_builtin_tools()
+    ctx = _ctx(tmp_path)
+    for expr in ["(-1) ** 0.5", "(-8) ** (1/3)"]:
+        r = reg.execute("calculator", {"expression": expr}, ctx)
+        assert not r.ok and "实数" in r.error, expr
+    r = reg.execute("calculator", {"expression": "0 ** -1"}, ctx)
+    assert not r.ok and "除数" in r.error
+    r = reg.execute("calculator", {"expression": "1e309"}, ctx)
+    assert not r.ok and "范围" in r.error
+
+
+def test_calculator_constants_and_unary_ops(tmp_path):
+    r = load_builtin_tools().execute("calculator", {"expression": "abs(-3) + floor(1.8) + ceil(1.2) + pow(2, 3) + min(3, 1, 2)"}, _ctx(tmp_path))
+    assert r.ok and r.data["result"] == 15
+    r2 = load_builtin_tools().execute("calculator", {"expression": "-2 + +5"}, _ctx(tmp_path))
+    assert r2.ok and r2.data["result"] == 3
+
+
 def test_search_hit(tmp_path):
     r = load_builtin_tools().execute("search", {"query": "上下文压缩", "top_k": 2}, _ctx(tmp_path))
     assert r.ok

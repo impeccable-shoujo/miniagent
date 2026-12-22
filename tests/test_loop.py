@@ -2,9 +2,22 @@ from __future__ import annotations
 
 import json
 
-from miniagent.memory import MemoryItem
+import httpx
+
+from miniagent.llm import OpenAICompatClient
+from miniagent.loop import AgentLoop
+from miniagent.memory import MemoryItem, MemoryStore
+from miniagent.session import SessionStore
 from miniagent.tools import ToolSpec, load_builtin_tools
 from miniagent.trace import read_trace
+
+
+def _sse_bytes(*events) -> bytes:
+    lines: list[str] = []
+    for event in events:
+        lines.append("data: " + (event if isinstance(event, str) else json.dumps(event, ensure_ascii=False)))
+        lines.append("")
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def _tool_call(name: str, args: dict, thought: str = "思考") -> str:
@@ -326,3 +339,58 @@ def test_native_mode_tool_calls(loop_factory):
     assert assistant_tool_msg.extra["tool_calls"][0]["id"] == "call_n1"
     assert session.messages[2].role == "tool" and session.messages[2].tool_call_id == "call_n1"
     assert _chat_calls(llm)[0]["tools"] is not None
+
+
+def test_memory_recalled_once_and_reused_across_steps(loop_factory):
+    script = [{"text": _tool_call("calculator", {"expression": "1+1"})}, {"text": _final("2")}]
+    loop, llm, session, store, memory_store = loop_factory(script)
+    memory_store.add([MemoryItem(id="m1", text="用户名叫小明，做后端开发", tags=["姓名"], created_at=1.0)])
+    result = loop.run_turn(session, "小明帮我算 1+1")
+    assert result.final_text == "2"
+    events = read_trace(loop.cfg.data_dir, session.session_id)
+    assert sum(1 for e in events if e["type"] == "memory_recall") == 1
+    chat_calls = _chat_calls(llm)
+    assert len(chat_calls) == 2
+    for call in chat_calls:
+        assert "用户名叫小明" in call["messages"][0].content
+
+
+def test_mid_stream_failure_retried_end_to_end(cfg_factory):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            def broken():
+                yield _sse_bytes({"choices": [{"delta": {"content": "<thought>先"}}]})
+                raise httpx.ReadError("connection dropped")
+
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=broken())
+        body = _sse_bytes(
+            {"choices": [{"delta": {"content": "<thought>想好了</thought>"}}]},
+            {"choices": [{"delta": {"content": "<final>答案</final>"}}]},
+            "[DONE]",
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    cfg = cfg_factory(stream=True, memory_enabled=False)
+    client = OpenAICompatClient(cfg, transport=httpx.MockTransport(handler))
+    store = SessionStore(cfg.data_dir, cfg.user)
+    loop = AgentLoop(
+        cfg,
+        client,
+        load_builtin_tools(),
+        store,
+        MemoryStore(cfg.data_dir, cfg.user),
+        sleep_fn=lambda seconds: None,
+    )
+    session = store.create("flaky")
+    deltas: list[str] = []
+    result = loop.run_turn(session, "hi", on_delta=deltas.append)
+    assert result.stopped_reason == "final" and result.final_text == "答案"
+    assert calls["n"] == 2
+    events = read_trace(cfg.data_dir, session.session_id)
+    types = [event["type"] for event in events]
+    assert types.count("retry") == 1
+    assert types.count("llm_request") == 2
+    assert "先" in "".join(deltas)

@@ -64,10 +64,15 @@ def _eval(node: ast.AST):
             raise ToolError("指数或底数过大，已拒绝计算")
         if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
             raise ToolError("除数不能为 0")
+        if isinstance(node.op, ast.Pow) and left == 0 and right < 0:
+            raise ToolError("除数不能为 0")
         op = _BIN_OPS.get(type(node.op))
         if op is None:
             raise ToolError("不支持的运算符")
-        return op(left, right)
+        try:
+            return op(left, right)
+        except (ZeroDivisionError, OverflowError, ValueError) as exc:
+            raise ToolError(f"计算失败: {exc}") from exc
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name) or node.func.id not in _FUNCS:
             raise ToolError("不支持的函数调用")
@@ -94,6 +99,8 @@ def run(args: dict, ctx: ToolContext) -> dict:
     except SyntaxError as exc:
         raise ToolError(f"表达式语法错误: {exc.msg}") from exc
     result = _eval(tree)
+    if isinstance(result, complex) or not isinstance(result, (int, float)):
+        raise ToolError("结果不是实数，无法计算")
     if isinstance(result, float):
         if not math.isfinite(result):
             raise ToolError("结果超出可表示范围")

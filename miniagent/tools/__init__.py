@@ -92,12 +92,13 @@ class ToolRegistry:
             result = self._fail(f"工具执行异常: {exc}")
             result.duration_ms = int((time.perf_counter() - start) * 1000)
             return result
-        return ToolResult(
-            ok=True,
-            data=data,
-            duration_ms=int((time.perf_counter() - start) * 1000),
-            text=ToolResult(ok=True, data=data).to_text(),
-        )
+        duration_ms = int((time.perf_counter() - start) * 1000)
+        try:
+            result = ToolResult(ok=True, data=data, duration_ms=duration_ms)
+            result.text = result.to_text()
+            return result
+        except (TypeError, ValueError) as exc:
+            return self._fail(f"工具结果无法序列化: {exc}")
 
     @staticmethod
     def _fail(error: str, hint: str | None = None) -> ToolResult:

@@ -264,9 +264,10 @@ def handle_command(
         active = session.messages[session.summarized_until :]
         if session.summary:
             console.info(f"[摘要] {session.summary}")
-        for msg in active[-count:]:
-            label = msg.role if not msg.name else f"{msg.role}:{msg.name}"
-            console.info(f"[{label}] {msg.content[:200]}")
+        if count > 0:
+            for msg in active[-count:]:
+                label = msg.role if not msg.name else f"{msg.role}:{msg.name}"
+                console.info(f"[{label}] {msg.content[:200]}")
     elif cmd == "/memory":
         store_mem = MemoryStore(cfg.data_dir, cfg.user)
         items = store_mem.load()

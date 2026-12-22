@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .config import Config
+from .config import Config, safe_user
 from .parser import strip_code_fence
 from .session import Message
 from .textutil import tokenize
@@ -58,9 +58,9 @@ def _normalize(text: str) -> str:
 
 class MemoryStore:
     def __init__(self, data_dir: Path | str, user: str = "default"):
+        self.user = safe_user(user)
         self.dir = Path(data_dir) / "memory"
-        self.path = self.dir / f"{user}.json"
-        self.user = user
+        self.path = self.dir / f"{self.user}.json"
         self._items: list[MemoryItem] | None = None
 
     def load(self) -> list[MemoryItem]:
@@ -71,8 +71,9 @@ class MemoryStore:
             return self._items
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            self._items = [MemoryItem.from_dict(item) for item in data.get("items", [])]
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            raw_items = data.get("items", [])
+            self._items = [MemoryItem.from_dict(item) for item in raw_items if isinstance(item, dict)]
+        except (OSError, json.JSONDecodeError, TypeError, ValueError, AttributeError):
             self._items = []
         return self._items
 
@@ -136,7 +137,12 @@ def parse_memory_items(text: str, source_session: str = "") -> list[MemoryItem]:
         content = str(entry.get("text", "")).strip()
         if not content or len(content) > 100:
             continue
-        tags = [str(t) for t in entry.get("tags", []) if isinstance(t, (str, int, float))]
+        raw_tags = entry.get("tags")
+        tags = (
+            [str(t).strip() for t in raw_tags if isinstance(t, (str, int, float)) and str(t).strip()]
+            if isinstance(raw_tags, list)
+            else []
+        )
         items.append(
             MemoryItem(
                 id="m_" + uuid.uuid4().hex[:8],

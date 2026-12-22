@@ -155,6 +155,33 @@ def test_network_error_is_retryable():
     assert exc_info.value.retryable is True
 
 
+def test_malformed_sse_line_is_skipped():
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = (
+            b'data: {"choices":[{"delta":{"content":"A"}}]}\n\n'
+            b"data: {not valid json}\n\n"
+            b'data: {"choices":[{"delta":{"content":"B"}}]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+        return httpx.Response(200, content=body)
+
+    res = _client(handler).complete([Message(role="user", content="hi")])
+    assert res.text == "AB"
+
+
+def test_mid_stream_error_is_retryable():
+    def broken():
+        yield b'data: {"choices":[{"delta":{"content":"A"}}]}\n\n'
+        raise httpx.ReadError("connection dropped")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=broken())
+
+    with pytest.raises(LLMError) as exc_info:
+        _client(handler).complete([Message(role="user", content="hi")], on_delta=lambda chunk: None)
+    assert exc_info.value.retryable is True
+
+
 def test_tool_message_conversion_text_and_native():
     text_messages = [
         Message(role="user", content="hi"),
