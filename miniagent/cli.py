@@ -280,7 +280,7 @@ def handle_command(
                 console.info(f"  - [{item.id}] {item.text}")
     elif cmd == "/trace":
         count = int(arg) if arg.isdigit() else 10
-        events = read_trace(cfg.data_dir, session.session_id)[-count:]
+        events = read_trace(cfg.data_dir, session.session_id)[-count:] if count > 0 else []
         if not events:
             console.info("暂无 trace")
         for event in events:
@@ -389,7 +389,7 @@ def run_doctor(cfg: Config, console: Console | None = None) -> int:
 
     registry = load_builtin_tools()
     console.info(f"已注册工具（{len(registry.names())}）: {', '.join(registry.names())}")
-    knowledge = Path(__file__).resolve().parents[1] / "knowledge"
+    knowledge = Path(__file__).resolve().parent / "knowledge"
     console.info(f"离线语料: {'就绪' if knowledge.is_dir() else '缺失'}（{knowledge}）")
     if cfg.llm_provider == "openai" and not cfg.api_key:
         console.info("提示：未设置 LLM_API_KEY，可使用 `--llm mock` 离线演示，或配置 .env 后使用真实模型。")

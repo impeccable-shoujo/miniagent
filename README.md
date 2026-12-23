@@ -14,7 +14,7 @@
 ⑥ **长期记忆**：每轮结束后独立调用抽取用户长期事实，去重持久化；下一轮开头按词项相关度召回 Top-K。召回时机与放置方式见 [第 5 节](#5-memory-召回时机与放置方式必答项)。  
 ⑦ **SSE 流式输出**：逐行解析 SSE、实时渲染思考过程与最终答案、跨 chunk 聚合 `tool_calls`，记录首 token 延迟；`--no-stream` 可降级。  
 ⑧ **异常处理与可观测性**：LLM 可重试错误指数退避 3 次、工具错误统一转成 `{ok:false,error,hint}` 回灌、会话损坏跳过告警；每个 session 一份 JSONL trace，`/trace` 可回放。  
-⑨ **离线 Mock 与测试**：`--llm mock` 无 Key 可完整演示；`pytest` 离线 **123 passed, 3 skipped**（3 条真实模型用例默认跳过）；配置真实 Key 后 `pytest -m live` **3 passed**。
+⑨ **离线 Mock 与测试**：`--llm mock` 无 Key 可完整演示；`pytest` 离线 **133 passed, 3 skipped**（3 条真实模型用例默认跳过）；配置真实 Key 后 `pytest -m live` **3 passed**。
 
 ---
 
@@ -33,7 +33,7 @@ cd miniagent
 pip install -e ".[dev]"     # 等价于 pip install httpx pytest 并在仓库根目录运行
 ```
 
-> `knowledge/` 在包目录之外，请保持从仓库根目录运行（或使用上面的 editable 安装）。不安装也可以直接 `pip install httpx pytest` 后 `python -m miniagent ...`。
+> `knowledge/` 语料随包打包在 `miniagent/knowledge/`，`pip install .` 或 `pip install -e ".[dev]"` 后均可从任意目录运行；不安装也可以直接 `pip install httpx pytest` 后 `python -m miniagent ...`。
 
 ### 2.3 配置模型（可选，不配也能用 mock 模式）
 
@@ -96,7 +96,7 @@ python -m miniagent chat --no-stream
 ### 2.6 测试
 
 ```bash
-pytest                       # 离线全量：123 passed, 3 skipped
+pytest                       # 离线全量：133 passed, 3 skipped
 pytest -m live               # 真实模型冒烟（需先设置 LLM_API_KEY）
 pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 ```
@@ -160,11 +160,11 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 ① 组装消息：`system`（角色 + 日期 + 工具清单 + 输出协议 + 约束 + 相关长期记忆 + 会话摘要）+ 未压缩的历史消息。  
 ② 调用 LLM（流式时 token 到达即渲染；可重试错误指数退避 3 次）。  
 ③ 解析输出：原生 `tool_calls` 优先（native/auto）→ 否则解析文本协议。  
-④ `parse_error`：记录 trace，把错误以 `[format_error]` 回灌给模型重写，最多 2 次，**不占 step 预算**；总 LLM 调用上限 `max_steps + 2`。  
+④ `parse_error`：记录 trace，把错误以 `[format_error]` 回灌给模型重写，最多 2 次，**不占 step 预算**；修复消息只参与当轮请求，不写入持久历史；总 LLM 调用上限 `max_steps + 3`（含解析修复与强制收尾）。  
 ⑤ `tool_calls`：把 assistant 原始输出写入历史 → 逐个校验 Schema 并执行 → 工具结果以 `tool` 消息写回历史 → 下一步。一次返回多个工具调用时顺序执行。  
 ⑥ `final`：写入 assistant 消息，触发记忆抽取，记录 `turn_end`，返回 `TurnResult`。  
 ⑤ **步数耗尽**：追加 `[system_note]` 要求模型不再调工具、直接给 `<final>`；仍无有效 final 则使用兜底文案，标记 `truncated=True`。  
-⑥ **LLM 不可用**：返回 `stopped_reason="llm_error"`，**不追加任何 assistant 消息**，避免把失败回合污染进历史；已有会话内容保留。
+⑥ **LLM 不可用**：返回 `stopped_reason="llm_error"`，并把本轮新增的 user / 工具消息、轮数与标题回滚到本轮开始前，避免把失败回合污染进历史；已有会话内容保留。
 
 ### 3.4 输出协议与解析
 
@@ -226,7 +226,7 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 ① 用户输入与最终回答：作为正常 `user` / `assistant` 消息进入历史；  
 ② 工具调用与结果：assistant 的原始输出（含 `<tool_call>`）与 `tool` 消息进入历史，供后续轮次引用；  
 ③ **思考过程（`<thought>`）**：只随 assistant 原始输出保存在历史/trace 中供模型参考，不单独抽成消息，也不作为长期记忆；真正跨轮沉淀的稳定事实走长期记忆抽取；  
-④ 解析修复消息（`[format_error]`）和强制收尾指令（`[system_note]`）只用于当轮纠偏，不是真实用户意图，压缩切分时不会被当成 Turn 边界。
+④ 解析修复消息（`[format_error]`）只放在本轮临时消息列表里随请求发送，不写入 `session.messages`；强制收尾指令（`[system_note]`）只用于当轮纠偏，不是真实用户意图，压缩切分时不会被当成 Turn 边界。
 
 **压缩策略**（`maybe_compress`）：
 
@@ -234,16 +234,16 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 ② 切分点：只落在真实用户消息（Turn 边界）上，且切分后至少保留最近 4 条消息，保证工具调用与工具结果配对不被切开；  
 ③ 目标：把切走的旧 Turn 压到使剩余 token `<= budget * 0.5`；  
 ④ 摘要：旧摘要 + 被切走消息的转录交给 LLM，生成 300 字以内摘要（保留目标、事实、结论、待办、关键数值）；LLM 失败或返回空则降级为**抽取式摘要**（每条取首行前 120 字拼接）；  
-⑤ 硬截断兜底：压缩后仍超预算时，先把超过预算一半的单条消息截断，再从最旧 Turn 丢弃，并推进 `summarized_until`；  
+⑤ 硬截断兜底：压缩后仍超预算时，依次执行——单 Turn 内先把更早的「assistant 工具调用 + tool 结果」组折叠成占位（保留最近一组）；再把超过预算一半的单条消息按目标 token 一次性截断；仍超则从最旧 Turn 丢弃并推进 `summarized_until`；  
 ⑥ 手动 `/compact`：保留最近 4 条，其余旧 Turn 立即压缩。
 
-**轮次限制**：`max_steps` 限制单轮工具调用步数；解析修复最多 2 次且不占步数；总 LLM 调用次数上限 `max_steps + 2`。这两层限制共同防止死循环与成本失控。
+**轮次限制**：`max_steps` 限制单轮工具调用步数；解析修复最多 2 次且不占步数；总 LLM 调用次数上限 `max_steps + 3`（含强制收尾那次）。这些限制共同防止死循环与成本失控。
 
 ### 3.7 Session 管理
 
 ① 每个 session 一个 JSON 文件：`data/sessions/<user>/<session_id>.json`，包含 `session_id`、`title`、`messages`、`summary`、`summarized_until`、`todo_state`、`turn_count`、`created_at`、`updated_at`；  
 ② 写入采用临时文件 + `os.replace` 原子替换，避免进程中断写坏文件；  
-③ `list()` 按 `updated_at` 降序；损坏的会话文件跳过并记录告警，不影响其他会话加载；  
+③ `list()` 按 `updated_at` 降序；加载时校验 `role` 枚举与 `content` 等字段类型（`content` 为 `null` 归一为空串，其他非字符串类型视为损坏），损坏的会话文件跳过并记录告警，不影响其他会话加载；  
 ④ 所有存储路径都按 `user` 与 `session_id` 隔离，`session_id` 做合法性校验防路径穿越；  
 ⑤ 待办状态存放在 `session.todo_state`，因此窗口 1 与窗口 2 的待办互不影响；长期记忆按 `user` 共享（同一用户的窗口能记住相同偏好，见第 5 节）。
 
@@ -269,14 +269,14 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 
 | 场景 | 处理方式 |
 |---|---|
-| LLM 429 / 5xx / 网络错误 / 流中断 | 指数退避重试 3 次；仍失败则结束本轮并返回 `llm_error`，不污染历史 |
+| LLM 429 / 5xx / 网络错误 / 流中断 | 指数退避重试 3 次；仍失败则结束本轮并返回 `llm_error`，回滚本轮新增消息，不污染历史 |
 | LLM 400 / 401 / 403 / 404 | 不重试，立即返回可读错误 |
 | 模型输出格式非法 | 最多 2 次格式修复回灌；仍失败给兜底文案并保留 trace |
 | 模型调用未知工具 | `{ok:false,error,hint}` 回灌，模型可改用可用工具 |
 | 工具参数不合法 | Schema 校验拦截，错误与可用工具列表回灌 |
 | 工具内部异常 | 捕获并转为 `tool_error` 结果，主循环继续 |
 | 超过最大步数 | 追加收尾指令强制 final；仍失败用兜底文案，标记 `truncated` |
-| 会话文件损坏 | 跳过并告警，不阻塞列表与其它会话 |
+| 会话文件损坏 | 校验 `role` / `content` 等字段，非法则跳过并告警，不阻塞列表与其它会话 |
 | 上下文超预算 | Turn 边界摘要 → 抽取式降级 → 硬截断 |
 | 记忆抽取失败 | 静默吞掉并记 `memory_extract` 错误，不影响回答 |
 
@@ -284,7 +284,7 @@ pytest --cov=miniagent       # 可选覆盖率（需 pip install pytest-cov）
 
 每个 session 一份 JSONL：`data/traces/<session_id>.jsonl`，每行一个事件，带 `ts`、`turn_id`、`step`、`type`、`payload`。事件类型：
 
-`memory_recall`、`memory_extract`、`compression`、`llm_request`、`llm_response`（`latency_ms` / `first_token_ms` / `chunks` / `text_preview`）、`parse_error`、`parse_fallback`、`retry`、`tool_call`、`tool_result`、`tool_error`、`turn_end`。
+`memory_recall`（`query` / `hit_ids` / `recall_fallback` / `method`）、`memory_extract`、`compression`、`llm_request`、`llm_response`（`latency_ms` / `first_token_ms` / `chunks` / `text_preview`）、`parse_error`、`parse_fallback`、`retry`、`tool_call`、`tool_result`、`tool_error`、`turn_end`。
 
 用 `/trace [n]` 可在 REPL 中直接查看最近 n 条事件；测试中对关键路径的事件序列做了精确断言。
 
@@ -307,13 +307,13 @@ miniagent/                            # 仓库根目录
 │   ├── trace.py                      # JSONL trace
 │   ├── textutil.py                   # token 估算与分词
 │   ├── config.py / errors.py         # 配置与异常
+│   ├── knowledge/                    # 离线语料（随包打包）
+│   │   ├── search_corpus.json        # 搜索语料（10 条）
+│   │   └── docs/                     # read_docs 可读文档（3 篇）
 │   └── tools/
 │       ├── __init__.py               # ToolRegistry、ToolContext、@tool
 │       ├── calculator.py / search.py / weather.py / todo.py / read_docs.py
-├── knowledge/
-│   ├── search_corpus.json            # 离线搜索语料（10 条）
-│   └── docs/                         # read_docs 可读文档（3 篇）
-├── tests/                            # 12 个测试文件，126 条用例（123 离线 + 3 live）
+├── tests/                            # 12 个测试文件，136 条用例（133 离线 + 3 live）
 ├── docs/
 │   ├── 01-产品规划.md / 02-开发文档.md / 03-测试报告.md
 │   └── AI_PROMPTS.md                 # AI Prompt 与问题解决记录
@@ -351,14 +351,15 @@ MiniAgent 的「记忆」分两层，职责不同：**会话摘要**属于当前
 ① **每个用户 Turn 开始时召回一次**（`run_turn` 进入工具循环之前），query 是本轮原始用户输入；
 ② 整个 Turn 内无论调用多少次工具、循环多少步，都复用同一批 `memory_items`，**不在每一步重新召回**——避免同一轮内重复注入、保持请求前缀稳定、减少无谓计算；
 ③ 召回发生在上下文压缩之前，不依赖当前会话历史，因此新开一个 session 也能召回同一用户的历史偏好；
-④ 召回结果记入 trace：`memory_recall {query, hit_ids}`，便于排查「为什么模型记得/没记得」。
+④ 召回结果记入 trace：`memory_recall {query, hit_ids, recall_fallback, method}`，便于排查「为什么模型记得/没记得」以及是否走了无命中回退。
 
 ### 5.3 召回算法
 
 ① 分词：ASCII 单词按 `[a-zA-Z0-9_]+` 提取，连续中文切成二元组（单字保留），query 与记忆文本（含 tags）共用同一分词器；
-② 打分：`score = |query 词项 ∩ 记忆词项| + 0.5 × (任一 query 词项是记忆文本子串 ? 1 : 0)`；
+② 打分：`score = |query 词项 ∩ 记忆词项| + 0.25 × |query 实词单字 ∩ 记忆实词单字| + 0.5 × (任一 query 词项是记忆文本子串 ? 1 : 0)`，虚词（我/你/的/了/什么/谁…）不参与单字打分；
 ③ 只保留 `score > 0` 的条目，按 `score` 降序、`created_at` 降序排序，取前 `memory_top_k`（默认 3）；
-④ 选择词项重合而非 embedding：零外部依赖、离线可测试、打分过程可解释；局限是难以召回完全同义改写的表述，演进方向见第 8 节。
+④ **无命中回退**：query 能分出词项、但所有记忆 `score == 0` 且记忆库非空时，按 `created_at` 倒序取前 `memory_top_k` 条注入（trace 记 `recall_fallback=true`）。这样「我叫什么名字？」「你还记得我是谁吗？」这类不含事实词的自然追问也能拿到最近记忆；纯标点等无法分词的 query 不回退；
+⑤ 选择词项重合而非 embedding：零外部依赖、离线可测试、打分过程可解释；局限是难以召回完全同义改写的表述，演进方向见第 8 节。
 
 ### 5.4 放置方式
 
@@ -396,6 +397,7 @@ MiniAgent 的「记忆」分两层，职责不同：**会话摘要**属于当前
 | `LLM_API_KEY` | 空 | 模型密钥，只从环境变量 / `.env` 读取 |
 | `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI 兼容端点 |
 | `LLM_MODEL` | `gpt-4o-mini` | 模型名 |
+| `LLM_PROVIDER` | `openai` | `openai`（OpenAI 兼容端点）/ `mock`（离线规则桩，等价 `--llm mock`） |
 | `LLM_MODE` | `auto` | `auto` / `text`（只用文本协议）/ `native`（优先原生 tool_calls） |
 | `STREAM` | `true` | 是否启用 SSE 流式输出 |
 | `MAX_STEPS` | `8` | 单轮最大工具步数（1–30） |
@@ -416,7 +418,7 @@ MiniAgent 的「记忆」分两层，职责不同：**会话摘要**属于当前
 
 ```text
 $ pytest
-123 passed, 3 skipped
+133 passed, 3 skipped
 ```
 
 | 测试文件 | 用例数 | 覆盖重点 |
@@ -425,16 +427,16 @@ $ pytest
 | `tests/test_schema.py` | 6 | Schema 校验各类型与约束 |
 | `tests/test_tools.py` | 18 | 5 个工具的正常/异常/边界、复数与非法幂结果、session 隔离 |
 | `tests/test_registry.py` | 8 | 注册、重名、未知工具、Schema 失败、OpenAI tools 格式、异常捕获、不可序列化结果、`@tool` |
-| `tests/test_session.py` | 7 | 往返、排序、损坏文件、原子写、按 user 隔离、非法字段、用户标识清洗 |
+| `tests/test_session.py` | 9 | 往返、排序、损坏文件、原子写、按 user 隔离、消息字段类型与 role 校验、null content 归一、用户标识清洗 |
 | `tests/test_config.py` | 4 | `.env` 加载与不覆盖、非法值回退与钳制、Key 掩码、用户标识清洗 |
-| `tests/test_context.py` | 9 | token 估算、压缩边界、抽取式降级、硬截断、注入顺序、提示示例格式 |
-| `tests/test_memory.py` | 9 | 去重、召回排序、tags 容错、解析过滤、失败静默、开关、用户路径安全 |
+| `tests/test_context.py` | 10 | token 估算、压缩边界、抽取式降级、硬截断、单 Turn 超预算收敛、注入顺序、提示示例格式 |
+| `tests/test_memory.py` | 11 | 去重、召回排序、自然追问召回、无命中回退、tags 容错、解析过滤、失败静默、开关、用户路径安全 |
 | `tests/test_llm_stream.py` | 12 | SSE 分块、`[DONE]`、跨 chunk `tool_calls`、非法行跳过、流中断可重试、错误分类、模式转换 |
-| `tests/test_loop.py` | 22 | 主循环全分支、修复、重试、断流端到端重试、收尾、追问、隔离、记忆复用、trace |
-| `tests/test_cli.py` | 12 | 流式状态机、斜杠命令、`/history 0`、REPL 端到端、doctor、离线运行、缺 Key 返回码 |
+| `tests/test_loop.py` | 26 | 主循环全分支、修复消息不落历史、失败回滚、调用上限、重试、断流端到端重试、收尾、追问、隔离、记忆回退、trace |
+| `tests/test_cli.py` | 13 | 流式状态机、斜杠命令、`/history 0`、`/trace 0`、REPL 端到端、doctor、离线运行、缺 Key 返回码 |
 | `tests/test_live.py` | 3 | 真实模型直答、calculator 调用、流式输出（2026-12-22 对 `deepseek-v4.1-flash-1214` 验证通过） |
 
-阶段 5 做了一轮真实复审：修复 7 个代码/健壮性问题、新增 21 条用例（含 1 条 live）、把 `test_compression_never_splits_tool_pairs` 的结构性弱点补强；7 组反例（变异）验证全部按预期变红，离线覆盖率 86%，排除缓存与数据的干净副本复跑通过。随后接入真实模型（阿里百炼 `deepseek-v4.1-flash-1214`）验证：live 3 条通过，并发现并修复 2 个只有真实端点才能暴露的问题（tools 请求格式错误、系统提示示例双花括号导致模型照抄）。详细清单见 [docs/AI_PROMPTS.md](docs/AI_PROMPTS.md) 第 3 节与 [docs/03-测试报告.md](docs/03-测试报告.md)。
+阶段 5 做了一轮真实复审：修复 7 个代码/健壮性问题、新增 21 条用例（含 1 条 live）、把 `test_compression_never_splits_tool_pairs` 的结构性弱点补强；7 组反例（变异）验证全部按预期变红，排除缓存与数据的干净副本复跑通过。随后接入真实模型（阿里百炼 `deepseek-v4.1-flash-1214`）验证：live 3 条通过，并发现并修复 2 个只有真实端点才能暴露的问题（tools 请求格式错误、系统提示示例双花括号导致模型照抄）。阶段 7 又在新上下文做了一轮独立验收，按验收报告修复了 1 项 P1（自然追问记忆召回）、3 项 P2（会话字段校验、解析修复与失败 Turn 残留历史、单 Turn 硬截断收敛）和 3 项 P3（`/trace 0`、文档一致性、语料打包），新增 10 条离线用例，当前覆盖率 87%。详细清单见 [docs/AI_PROMPTS.md](docs/AI_PROMPTS.md) 第 3 节与 [docs/03-测试报告.md](docs/03-测试报告.md)。
 
 ---
 
@@ -451,7 +453,7 @@ $ pytest
 **已知限制**
 
 ① `search` 与 `weather` 使用离线 mock 数据，`RuleLLM` 仅用于无 Key 演示，真实回答质量取决于接入的模型；真实模型仅验证了 `deepseek-v4.1-flash-1214` 一个模型；
-② 记忆召回基于词项重合，不做语义向量检索，同义改写可能漏召回；
+② 记忆召回基于词项重合 + 实词单字重合，无命中时回退到最近记忆，不做语义向量检索，同义改写或记忆条目过多时仍可能召回不准；
 ③ token 估算为保守启发式（中文 1 字 ≈ 1 token，其余 4 字符 ≈ 1 token），未使用模型 tokenizer；
 ④ 仅支持单进程 CLI，未做多进程并发写同一 session 的锁；无 Web UI；
 ⑤ 长期记忆全量加载、无自动淘汰，条目很多时需要增加容量上限或迁移到向量库；

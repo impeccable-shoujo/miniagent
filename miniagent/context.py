@@ -58,9 +58,12 @@ def build_messages(
     registry: Any,
     *,
     native: bool = False,
+    extra: list[Message] | None = None,
 ) -> list[Message]:
     system_text = build_system_prompt(cfg, registry, memory_items, session.summary, native=native)
     history = list(session.messages[session.summarized_until :])
+    if extra:
+        history.extend(extra)
     return [Message(role="system", content=system_text)] + history
 
 
@@ -128,27 +131,90 @@ def _compress_to(session: Session, cut: int, cfg: Config, llm: Any, tracer: Trac
     return True
 
 
+_TRUNCATE_MARKER = "…[已截断]"
+_OMITTED_ASSISTANT = "<thought>较早的工具调用已省略</thought>"
+_OMITTED_RESULT = '{"ok": true, "omitted": true}'
+
+
+def _truncate_to_tokens(text: str, target_tokens: int) -> str:
+    """二分出最长前缀，使截断后的估算 token 不超过目标值，一次截到位。"""
+    if estimate_tokens(text) <= target_tokens:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if estimate_tokens(text[:mid] + _TRUNCATE_MARKER) <= target_tokens:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo] + _TRUNCATE_MARKER
+
+
+def _is_tool_call_message(msg: Message) -> bool:
+    return msg.role == "assistant" and ("<tool_call>" in msg.content or bool((msg.extra or {}).get("tool_calls")))
+
+
+def _tool_call_groups(messages: list[Message], start: int) -> list[tuple[int, int]]:
+    """按「assistant 工具调用 + 随后的 tool 结果」分组，返回 [start, end) 区间。"""
+    groups: list[tuple[int, int]] = []
+    i = start
+    while i < len(messages):
+        if _is_tool_call_message(messages[i]):
+            j = i + 1
+            while j < len(messages) and messages[j].role == "tool":
+                j += 1
+            groups.append((i, j))
+            i = j
+        else:
+            i += 1
+    return groups
+
+
 def hard_truncate(session: Session, cfg: Config, base_tokens: int = 0, tracer: Tracer | None = None) -> bool:
-    """压缩后仍超预算时的兜底：先截断超长单条消息，再从最旧 Turn 丢弃。"""
+    """压缩后仍超预算时的兜底：折叠旧工具组 → 一次性截断超长消息 → 丢弃最旧 Turn。"""
     budget = cfg.context_budget
+    before = _total_tokens(session, base_tokens)
     changed = False
-    for _ in range(100):
+
+    # 单 Turn 内没有旧 Turn 边界可推进，先把更早的工具调用组折叠成占位，保留最近一组
+    groups = _tool_call_groups(session.messages, session.summarized_until)
+    for start, end in groups[:-1]:
         if _total_tokens(session, base_tokens) <= budget:
             break
+        assistant = session.messages[start]
+        if assistant.content == _OMITTED_ASSISTANT:
+            continue
+        assistant.content = _OMITTED_ASSISTANT
+        for msg in session.messages[start + 1 : end]:
+            msg.content = _OMITTED_RESULT
+        changed = True
+
+    while _total_tokens(session, base_tokens) > budget:
         active = session.messages[session.summarized_until :]
         longest = max(active, key=lambda m: estimate_tokens(m.content), default=None)
-        if longest is not None and estimate_tokens(longest.content) > budget * 0.5:
-            limit_chars = max(200, int(budget * 0.5))
-            longest.content = longest.content[:limit_chars] + "…[已截断]"
-            changed = True
-            continue
+        if longest is None or estimate_tokens(longest.content) <= budget * 0.5:
+            break
+        truncated = _truncate_to_tokens(longest.content, max(1, int(budget * 0.3)))
+        if truncated == longest.content:
+            break
+        longest.content = truncated
+        changed = True
+
+    while _total_tokens(session, base_tokens) > budget:
         next_boundaries = [b for b in _turn_boundaries(session.messages, session.summarized_until) if b > session.summarized_until]
         if not next_boundaries:
             break
         session.summarized_until = next_boundaries[0]
         changed = True
+
     if changed and tracer is not None:
-        tracer.emit("compression", before_tokens=0, after_tokens=_total_tokens(session, base_tokens), summarized_count=0, method="hard_truncate")
+        tracer.emit(
+            "compression",
+            before_tokens=before,
+            after_tokens=_total_tokens(session, base_tokens),
+            summarized_count=0,
+            method="hard_truncate",
+        )
     return changed
 
 

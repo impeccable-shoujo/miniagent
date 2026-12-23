@@ -17,7 +17,7 @@ PARAMETERS = {
 }
 
 MAX_CHARS = 4000
-_DOCS_DIR = Path(__file__).resolve().parents[2] / "knowledge" / "docs"
+_DOCS_DIR = Path(__file__).resolve().parents[1] / "knowledge" / "docs"
 
 
 def _resolve_doc(doc_name: str) -> Path:

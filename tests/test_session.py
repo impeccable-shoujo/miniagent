@@ -92,3 +92,29 @@ def test_malformed_session_fields_raise_corrupt_error(tmp_path):
 def test_user_identifier_cannot_escape_data_dir(tmp_path):
     store = SessionStore(tmp_path / "data", user="../../evil")
     assert store.dir.resolve().is_relative_to((tmp_path / "data").resolve())
+
+
+def test_invalid_message_fields_raise_corrupt_and_skip_in_list(tmp_path):
+    store = SessionStore(tmp_path / "data")
+    good = store.create("正常")
+    bad_payloads = {
+        "s_num": {"session_id": "s_num", "messages": [{"role": "user", "content": 123}]},
+        "s_list": {"session_id": "s_list", "messages": [{"role": "user", "content": ["x"]}]},
+        "s_dict": {"session_id": "s_dict", "messages": [{"role": "user", "content": {"a": 1}}]},
+        "s_role": {"session_id": "s_role", "messages": [{"role": "hacker", "content": "hi"}]},
+    }
+    for name, payload in bad_payloads.items():
+        (store.dir / f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(SessionCorruptError):
+            store.load(name)
+    metas = store.list()
+    assert [m.session_id for m in metas] == [good.session_id]
+    assert len(store.warnings) == len(bad_payloads)
+
+
+def test_null_content_is_normalized_to_empty_string(tmp_path):
+    store = SessionStore(tmp_path / "data")
+    payload = {"session_id": "s_null", "messages": [{"role": "user", "content": None}]}
+    (store.dir / "s_null.json").write_text(json.dumps(payload), encoding="utf-8")
+    loaded = store.load("s_null")
+    assert loaded.messages[0].content == ""

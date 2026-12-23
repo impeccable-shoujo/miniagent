@@ -19,6 +19,9 @@ miniagent = "miniagent.__main__:main"
 [tool.setuptools.packages.find]
 include = ["miniagent*"]
 
+[tool.setuptools.package-data]
+miniagent = ["knowledge/*.json", "knowledge/docs/*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

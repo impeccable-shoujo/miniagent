@@ -124,6 +124,33 @@ def test_build_messages_injection_order(cfg_factory):
     assert [m.content for m in messages[1:]] == [m.content for m in session.messages]
 
 
+def test_hard_truncate_converges_within_single_turn(tmp_path, cfg_factory):
+    cfg = cfg_factory(context_budget=500)
+    session = Session(session_id="s_one", title="one")
+    session.messages.append(Message(role="user", content="帮我分析一下这些数据"))
+    for i in range(4):
+        session.messages.append(
+            Message(
+                role="assistant",
+                content=f'<tool_call>{{"name": "search", "arguments": {{"query": "q{i}"}}}}</tool_call>',
+            )
+        )
+        session.messages.append(Message(role="tool", name="search", content="数" * 1200))
+    session.messages.append(Message(role="assistant", content="<final>完成</final>"))
+    tracer = Tracer(cfg.data_dir, session.session_id)
+    assert hard_truncate(session, cfg, base_tokens=0, tracer=tracer) is True
+    total = sum(estimate_tokens(m.content) for m in session.messages) + estimate_tokens(session.summary)
+    assert total <= cfg.context_budget
+    assert session.summarized_until == 0
+    for idx, msg in enumerate(session.messages):
+        if msg.role == "tool":
+            assert any(m.role == "assistant" for m in session.messages[:idx])
+    assert all(m.content.count("…[已截断]") <= 1 for m in session.messages)
+    events = [e for e in read_trace(cfg.data_dir, session.session_id) if e["type"] == "compression"]
+    assert len(events) == 1 and events[0]["payload"]["method"] == "hard_truncate"
+    assert events[0]["payload"]["after_tokens"] <= cfg.context_budget
+
+
 def test_system_prompt_example_uses_single_braces(cfg_factory):
     cfg = cfg_factory()
     system = build_system_prompt(cfg, load_builtin_tools(), [], "")

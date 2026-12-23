@@ -22,6 +22,9 @@ EXTRACT_PROMPT = """你是一个用户记忆抽取器。请从下面这轮对话
 只输出 JSON 数组，每项形如 {"text": "事实描述", "tags": ["标签"]}；没有可抽取的内容时输出 []。不要输出其他文字。"""
 
 _NORMALIZE_RE = re.compile(r"[\s，。！？、；：,.!?;:]+")
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+# 高频虚词不参与单字打分，避免「我叫什么名字」被「什么」之类的字符凑出虚假重合
+_STOP_CHARS = frozenset("的了呢吗啊吧呀哦嗯是在有和与及或就都也还这那我你他她它们谁哪怎么什么")
 
 
 @dataclass
@@ -54,6 +57,17 @@ class MemoryItem:
 
 def _normalize(text: str) -> str:
     return _NORMALIZE_RE.sub("", text.lower())
+
+
+def _content_chars(text: str) -> set[str]:
+    return {ch for ch in _CJK_CHAR_RE.findall(text) if ch not in _STOP_CHARS}
+
+
+@dataclass
+class RecallOutcome:
+    items: list[MemoryItem] = field(default_factory=list)
+    fallback: bool = False
+    method: str = "empty"
 
 
 class MemoryStore:
@@ -100,23 +114,36 @@ class MemoryStore:
             self.save()
         return added
 
-    def recall(self, query: str, top_k: int = 3) -> list[MemoryItem]:
+    def recall_details(self, query: str, top_k: int = 3, *, allow_fallback: bool = True) -> RecallOutcome:
         if top_k <= 0:
-            return []
+            return RecallOutcome()
         query_tokens = tokenize(query)
-        if not query_tokens:
-            return []
+        query_chars = _content_chars(query)
+        if not query_tokens and not query_chars:
+            return RecallOutcome()
+        items = self.load()
         scored: list[tuple[float, float, MemoryItem]] = []
-        for item in self.load():
-            item_tokens = tokenize(item.text + " " + " ".join(item.tags))
+        for item in items:
+            haystack = item.text + " " + " ".join(item.tags)
+            item_tokens = tokenize(haystack)
             overlap = len(query_tokens & item_tokens)
+            char_overlap = len(query_chars & _content_chars(haystack))
             lowered = item.text.lower()
             bonus = 0.5 if any(token in lowered for token in query_tokens) else 0.0
-            score = overlap + bonus
+            score = overlap + 0.25 * char_overlap + bonus
             if score > 0:
                 scored.append((score, item.created_at, item))
-        scored.sort(key=lambda entry: (-entry[0], -entry[1]))
-        return [item for _, _, item in scored[:top_k]]
+        if scored:
+            scored.sort(key=lambda entry: (-entry[0], -entry[1]))
+            return RecallOutcome(items=[item for _, _, item in scored[:top_k]], fallback=False, method="match")
+        if not allow_fallback or not items:
+            return RecallOutcome()
+        # 「我叫什么名字」这类追问与记忆原文往往没有词项重合，无命中时回退到最近记忆，避免新会话什么都注入不了
+        recent = sorted(items, key=lambda item: item.created_at, reverse=True)[:top_k]
+        return RecallOutcome(items=recent, fallback=True, method="fallback")
+
+    def recall(self, query: str, top_k: int = 3, *, allow_fallback: bool = True) -> list[MemoryItem]:
+        return self.recall_details(query, top_k, allow_fallback=allow_fallback).items
 
 
 def parse_memory_items(text: str, source_session: str = "") -> list[MemoryItem]:

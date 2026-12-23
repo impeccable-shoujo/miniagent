@@ -34,8 +34,37 @@ def test_recall_ranking_and_top_k(tmp_path):
     assert len(top1) == 1 and "小明" in top1[0].text
     top3 = store.recall("小明叫什么名字", top_k=3)
     assert len(top3) <= 3 and "小明" in top3[0].text
-    assert store.recall("zzzzqqqq", top_k=3) == []
+    assert store.recall("zzzzqqqq", top_k=3, allow_fallback=False) == []
     assert store.recall("小明", top_k=0) == []
+
+
+def test_recall_falls_back_to_recent_when_no_overlap(tmp_path):
+    store = MemoryStore(tmp_path / "data")
+    store.add(
+        [
+            MemoryItem(id="m1", text="用户名叫小明，做后端开发", tags=["姓名"], created_at=1.0),
+            MemoryItem(id="m2", text="用户喜欢喝咖啡", tags=["偏好"], created_at=2.0),
+        ]
+    )
+    outcome = store.recall_details("zzzzqqqq", top_k=3)
+    assert outcome.fallback is True and outcome.method == "fallback"
+    assert [item.id for item in outcome.items] == ["m2", "m1"]
+    matched = store.recall_details("小明", top_k=3)
+    assert matched.fallback is False and matched.method == "match"
+
+
+def test_recall_natural_follow_up_questions(tmp_path):
+    store = MemoryStore(tmp_path / "data")
+    store.add(
+        [
+            MemoryItem(id="m1", text="用户名叫小明，做后端开发", tags=["姓名"], created_at=1.0),
+            MemoryItem(id="m2", text="用户喜欢喝咖啡", tags=["偏好"], created_at=2.0),
+        ]
+    )
+    name_hits = store.recall("我叫什么名字？", top_k=3)
+    assert name_hits and any("小明" in item.text for item in name_hits)
+    who_hits = store.recall("你还记得我是谁吗？", top_k=3)
+    assert who_hits and any("小明" in item.text for item in who_hits)
 
 
 def test_parse_memory_items_fenced_and_filtered():

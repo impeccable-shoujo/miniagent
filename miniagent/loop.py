@@ -57,6 +57,10 @@ class AgentLoop:
         tracer = Tracer(self.cfg.data_dir, session.session_id)
         tracer.set_context(turn_id=turn_id, step=0)
 
+        # 失败回合要能整体回滚到本轮开始前，避免半截历史留在会话里
+        start_len = len(session.messages)
+        start_turn_count = session.turn_count
+        start_title = session.title
         session.turn_count += 1
         session.messages.append(Message(role="user", content=user_input))
         if session.title.startswith("新会话 ") and session.turn_count == 1:
@@ -65,15 +69,24 @@ class AgentLoop:
 
         memory_items: list = []
         if self.cfg.memory_enabled:
-            memory_items = self.memory_store.recall(user_input, self.cfg.memory_top_k)
-            tracer.emit("memory_recall", query=user_input, hit_ids=[item.id for item in memory_items])
+            outcome = self.memory_store.recall_details(user_input, self.cfg.memory_top_k)
+            memory_items = outcome.items
+            tracer.emit(
+                "memory_recall",
+                query=user_input,
+                hit_ids=[item.id for item in memory_items],
+                recall_fallback=outcome.fallback,
+                method=outcome.method,
+            )
 
         native = self.cfg.mode != "text"
         base_tokens = estimate_tokens(self._system_base(native))
         if maybe_compress(session, self.cfg, self.llm, tracer, base_tokens=base_tokens):
             self.store.save(session)
 
-        max_calls = self.cfg.max_steps + 2
+        # 解析修复消息只参与当轮请求，不写入持久历史；总调用数把强制收尾那次也计入
+        ephemeral: list[Message] = []
+        max_calls = self.cfg.max_steps + 3
         calls = 0
         repairs = 0
 
@@ -82,6 +95,8 @@ class AgentLoop:
             messages = build_messages(session, memory_items, self.cfg, self.registry, native=native)
             response: LLMResponse | None = None
             result = None
+            if self.cfg.verbose and self.console is not None:
+                self.console.info(f"[step {step}] 调用模型，消息 {len(messages)} 条")
 
             while True:
                 if calls >= max_calls:
@@ -97,6 +112,7 @@ class AgentLoop:
                     )
                 except LLMUnavailableError as exc:
                     tracer.emit("turn_end", stopped_reason="llm_error", steps=step, truncated=False, final_preview="")
+                    self._rollback_turn(session, start_len, start_turn_count, start_title)
                     self.store.save(session)
                     return TurnResult(
                         final_text=f"调用模型失败：{exc}。请稍后重试。",
@@ -116,8 +132,8 @@ class AgentLoop:
                     tracer.emit("parse_error", error=response.parse_error, raw_preview=(result.text or "")[:200])
                     if repairs < 2 and calls < max_calls:
                         repairs += 1
-                        session.messages.append(Message(role="assistant", content=result.text or "(空输出)"))
-                        session.messages.append(
+                        ephemeral.append(Message(role="assistant", content=result.text or "(空输出)"))
+                        ephemeral.append(
                             Message(
                                 role="user",
                                 content=(
@@ -126,13 +142,15 @@ class AgentLoop:
                                 ),
                             )
                         )
-                        self.store.save(session)
-                        messages = build_messages(session, memory_items, self.cfg, self.registry, native=native)
+                        messages = build_messages(
+                            session, memory_items, self.cfg, self.registry, native=native, extra=ephemeral
+                        )
                         continue
                     response = LLMResponse(final="（模型输出格式异常，未能完成解析。）", raw=result.text or "")
                     result = None
                 break
 
+            ephemeral.clear()
             if response is None:
                 break
 
@@ -196,15 +214,17 @@ class AgentLoop:
             )
         )
         final_text = ""
-        try:
-            result = self._call_llm(messages, tools=None, on_delta=on_delta, tracer=tracer, step=self.cfg.max_steps + 1)
-            if native and result.native_tool_calls:
-                response = parse_native(result.text, result.native_tool_calls)
-            else:
-                response = parse_llm_output(result.text)
-            final_text = response.final or ""
-        except LLMUnavailableError:
-            final_text = ""
+        if calls < max_calls:
+            calls += 1
+            try:
+                result = self._call_llm(messages, tools=None, on_delta=on_delta, tracer=tracer, step=self.cfg.max_steps + 1)
+                if native and result.native_tool_calls:
+                    response = parse_native(result.text, result.native_tool_calls)
+                else:
+                    response = parse_llm_output(result.text)
+                final_text = response.final or ""
+            except LLMUnavailableError:
+                final_text = ""
         if not final_text:
             final_text = f"已达到最大轮次限制（{self.cfg.max_steps} 步），已停止继续调用工具。"
         session.messages.append(Message(role="assistant", content=f"<final>{final_text}</final>"))
@@ -222,6 +242,12 @@ class AgentLoop:
             truncated=True,
             stopped_reason="max_steps",
         )
+
+    @staticmethod
+    def _rollback_turn(session: Session, start_len: int, start_turn_count: int, start_title: str) -> None:
+        del session.messages[start_len:]
+        session.turn_count = start_turn_count
+        session.title = start_title
 
     def _call_llm(
         self,
@@ -251,6 +277,8 @@ class AgentLoop:
                     raise LLMUnavailableError(str(exc)) from exc
                 backoff = backoffs[min(attempt - 1, len(backoffs) - 1)]
                 tracer.emit("retry", attempt=attempt, reason=str(exc), backoff_s=backoff)
+                if self.cfg.verbose and self.console is not None:
+                    self.console.info(f"[retry] 第 {attempt} 次调用失败：{exc}，{backoff}s 后重试")
                 self.sleep_fn(backoff)
                 continue
             latency = int((time.perf_counter() - start) * 1000)

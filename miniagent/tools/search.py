@@ -19,12 +19,12 @@ PARAMETERS = {
     "required": ["query"],
 }
 
-_CORPUS_PATH = Path(__file__).resolve().parents[2] / "knowledge" / "search_corpus.json"
+_CORPUS_PATH = Path(__file__).resolve().parents[1] / "knowledge" / "search_corpus.json"
 
 
 def _load_corpus() -> list[dict]:
     if not _CORPUS_PATH.is_file():
-        raise ToolError("搜索语料缺失", hint="请确认 knowledge/search_corpus.json 存在")
+        raise ToolError("搜索语料缺失", hint="请确认 miniagent/knowledge/search_corpus.json 存在")
     try:
         data = json.loads(_CORPUS_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:

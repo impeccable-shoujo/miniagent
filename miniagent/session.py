@@ -14,6 +14,7 @@ from .config import safe_user
 from .errors import SessionCorruptError, SessionNotFoundError
 
 _SID_RE = re.compile(r"^s_[A-Za-z0-9]+$")
+_VALID_ROLES = {"system", "user", "assistant", "tool"}
 
 
 @dataclass
@@ -37,13 +38,36 @@ class Message:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Message":
+        if not isinstance(data, dict):
+            raise SessionCorruptError("消息条目必须为对象")
+        role = data.get("role", "user")
+        if role not in _VALID_ROLES:
+            raise SessionCorruptError(f"消息 role 非法: {role!r}")
+        content = data.get("content", "")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            raise SessionCorruptError("消息 content 必须为字符串")
+        name = data.get("name")
+        if name is not None and not isinstance(name, str):
+            raise SessionCorruptError("消息 name 必须为字符串")
+        tool_call_id = data.get("tool_call_id")
+        if tool_call_id is not None and not isinstance(tool_call_id, str):
+            raise SessionCorruptError("消息 tool_call_id 必须为字符串")
+        extra = data.get("extra")
+        if extra is not None and not isinstance(extra, dict):
+            raise SessionCorruptError("消息 extra 必须为对象")
+        try:
+            ts = float(data.get("ts", time.time()))
+        except (TypeError, ValueError) as exc:
+            raise SessionCorruptError("消息 ts 非法") from exc
         return cls(
-            role=data.get("role", "user"),
-            content=data.get("content", ""),
-            name=data.get("name"),
-            tool_call_id=data.get("tool_call_id"),
-            extra=data.get("extra"),
-            ts=float(data.get("ts", time.time())),
+            role=role,
+            content=content,
+            name=name,
+            tool_call_id=tool_call_id,
+            extra=extra,
+            ts=ts,
         )
 
 

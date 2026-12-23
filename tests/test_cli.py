@@ -143,6 +143,20 @@ def test_history_zero_shows_nothing(loop_factory):
     assert "不应显示的历史" not in buf.getvalue()
 
 
+def test_trace_zero_and_negative_show_no_events(loop_factory):
+    loop, llm, session, store, _ = loop_factory([{"text": "<thought>想</thought><final>好</final>"}])
+    loop.run_turn(session, "hi")
+    console, buf = _console(color=False)
+    handle_command("/trace 0", session, store, loop, console, loop.cfg)
+    out = buf.getvalue()
+    assert "暂无 trace" in out
+    assert "llm_request" not in out
+    buf.truncate(0)
+    buf.seek(0)
+    handle_command("/trace -1", session, store, loop, console, loop.cfg)
+    assert "llm_request" in buf.getvalue()
+
+
 def test_switch_missing_session_reports_error(loop_factory):
     loop, llm, session, store, _ = loop_factory([])
     console, buf = _console(color=False)

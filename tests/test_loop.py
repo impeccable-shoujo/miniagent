@@ -120,7 +120,10 @@ def test_parse_repair_succeeds_without_consuming_step(loop_factory):
     result = loop.run_turn(session, "hi")
     assert result.final_text == "修好了"
     assert result.steps == 1
-    assert any(m.content.startswith("[format_error]") for m in session.messages)
+    assert not any(m.content.startswith("[format_error]") for m in session.messages)
+    assert not any("<tool_call>{bad" in m.content for m in session.messages)
+    repair_request = _chat_calls(llm)[1]["messages"]
+    assert any(m.content.startswith("[format_error]") for m in repair_request)
     types = [e["type"] for e in read_trace(loop.cfg.data_dir, session.session_id)]
     assert types.count("parse_error") == 1
     assert len(_chat_calls(llm)) == 2
@@ -239,12 +242,12 @@ def test_non_retryable_llm_error_preserves_session(loop_factory):
     assert result.stopped_reason == "llm_error"
     assert "bad key" in result.error
     assert "调用模型失败" in result.final_text
-    assert [m.role for m in session.messages] == ["user"]
+    assert session.messages == []
     events = read_trace(loop.cfg.data_dir, session.session_id)
     assert events[-1]["type"] == "turn_end"
     assert events[-1]["payload"]["stopped_reason"] == "llm_error"
     reloaded = store.load(session.session_id)
-    assert len(reloaded.messages) == 1
+    assert reloaded.messages == []
 
 
 def test_trace_event_sequence(loop_factory):
@@ -395,3 +398,56 @@ def test_mid_stream_failure_retried_end_to_end(cfg_factory):
     assert types.count("retry") == 1
     assert types.count("llm_request") == 2
     assert "先" in "".join(deltas)
+
+
+def test_second_turn_after_repair_does_not_carry_format_error(loop_factory):
+    script = [
+        {"text": "<tool_call>{bad</tool_call>"},
+        {"text": _final("第一轮好了")},
+        {"text": _final("第二轮好了")},
+    ]
+    loop, llm, session, store, _ = loop_factory(script)
+    loop.run_turn(session, "第一问")
+    loop.run_turn(session, "第二问")
+    third_call_messages = _chat_calls(llm)[2]["messages"]
+    assert not any("[format_error]" in m.content for m in third_call_messages)
+    assert not any("<tool_call>{bad" in m.content for m in third_call_messages)
+    assert not any("[format_error]" in m.content for m in session.messages)
+
+
+def test_failed_turn_rolls_back_tool_messages(loop_factory):
+    script = [
+        {"text": _tool_call("calculator", {"expression": "1+1"})},
+        {"error": {"message": "bad key", "retryable": False}},
+    ]
+    loop, llm, session, store, _ = loop_factory(script)
+    result = loop.run_turn(session, "算 1+1")
+    assert result.stopped_reason == "llm_error"
+    assert session.messages == []
+    assert store.load(session.session_id).messages == []
+
+
+def test_max_steps_with_repairs_and_forced_final_respects_call_limit(loop_factory):
+    script = [
+        {"text": "<tool_call>{bad1</tool_call>"},
+        {"text": "<tool_call>{bad2</tool_call>"},
+        {"text": _tool_call("calculator", {"expression": "1+1"})},
+        {"text": _final("收尾")},
+    ]
+    loop, llm, session, store, _ = loop_factory(script, max_steps=1)
+    result = loop.run_turn(session, "算 1+1")
+    assert result.stopped_reason == "max_steps" and result.truncated is True
+    assert len(_chat_calls(llm)) == 4
+    assert len(_chat_calls(llm)) <= loop.cfg.max_steps + 3
+
+
+def test_memory_recall_fallback_recorded_in_trace(loop_factory):
+    loop, llm, session, store, memory_store = loop_factory([{"text": _final("你叫小明")}])
+    memory_store.add([MemoryItem(id="m1", text="用户名叫小明，做后端开发", tags=["姓名"], created_at=1.0)])
+    result = loop.run_turn(session, "你还记得我是谁吗？")
+    assert result.final_text == "你叫小明"
+    events = read_trace(loop.cfg.data_dir, session.session_id)
+    recall_event = next(e for e in events if e["type"] == "memory_recall")
+    assert recall_event["payload"]["recall_fallback"] is True
+    assert recall_event["payload"]["hit_ids"] == ["m1"]
+    assert "用户名叫小明" in _chat_calls(llm)[0]["messages"][0].content
